@@ -19,6 +19,7 @@
 #include "chan_quectel.h"
 #include "error.h"
 #include "memmem.h"
+#include "sim_parse.h" /* 7mobile: sim_parse_state() */
 #include "mutils.h" /* ARRAY_LEN() */
 #include "pdu.h"    /* pdu_parse() */
 
@@ -855,21 +856,18 @@ int at_parse_cusd(char* str, int* type, char** cusd, int* dcs)
 
 int at_parse_cpin(const char* str, const size_t len)
 {
-    static const struct {
-        const char* value;
-        unsigned length;
-    } resp[] = {
-        {"READY",   5},
-        {"SIM PIN", 7},
-        {"SIM PUK", 7},
-    };
-
-    for (unsigned int idx = 0; idx < ARRAY_LEN(resp); ++idx) {
-        if (memmem(str, len, resp[idx].value, resp[idx].length)) {
-            return (int)idx;
-        }
+    /* 7mobile: matched whole; upstream matched "SIM PIN" anywhere, so "PH-SIM PIN" and "SIM PIN2" were taken for the
+       SIM's own PIN */
+    switch (sim_parse_state(str, len, NULL, 0)) {
+        case SIM_STATE_READY:
+            return 0;
+        case SIM_STATE_PIN:
+            return 1;
+        case SIM_STATE_PUK:
+            return 2;
+        default:
+            return -1;
     }
-    return -1;
 }
 
 /*!

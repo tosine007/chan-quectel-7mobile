@@ -27,6 +27,9 @@ SET(SOURCES
     pcm.c
     msg_tech.c
     eventfd.c
+    sim_agent.c
+    sim_lock.c
+    sim_parse.c
 )
 
 SET(HEADERS
@@ -57,4 +60,7 @@ SET(HEADERS
     pcm.h
     msg_tech.h
     eventfd.h
+    sim_agent.h
+    sim_lock.h
+    sim_parse.h
 )

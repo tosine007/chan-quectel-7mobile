@@ -154,3 +154,17 @@ ELSE()
     # ADD_DEPENDENCIES(asterisk-chan-quectel asterisk-chan-quectel-code-formatter)
     # ADD_DEPENDENCIES(asterisk-chan-quectel asterisk-chan-quectel-code-formatting-check)
 ENDIF()
+
+# 7mobile: the SIM lock's own tests (plain C, no Asterisk): the parsers, and the agent's socket client against a fake
+# agent. Run with ctest -L SIM.
+IF(BUILD_TESTING)
+    ADD_EXECUTABLE(test-sim-parse ${CMAKE_SOURCE_DIR}/test/sim/parse.c sim_parse.c)
+    TARGET_INCLUDE_DIRECTORIES(test-sim-parse PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    ADD_EXECUTABLE(test-sim-agent ${CMAKE_SOURCE_DIR}/test/sim/agent.c sim_agent.c)
+    TARGET_INCLUDE_DIRECTORIES(test-sim-agent PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    TARGET_COMPILE_OPTIONS(test-sim-parse PRIVATE -Wall -Wextra)
+    TARGET_COMPILE_OPTIONS(test-sim-agent PRIVATE -Wall -Wextra)
+    ADD_TEST(NAME "SIM parsers" COMMAND test-sim-parse)
+    ADD_TEST(NAME "SIM agent client" COMMAND test-sim-agent)
+    SET_TESTS_PROPERTIES("SIM parsers" "SIM agent client" PROPERTIES LABELS SIM TIMEOUT 30)
+ENDIF()

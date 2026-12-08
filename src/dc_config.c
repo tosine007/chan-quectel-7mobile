@@ -200,6 +200,7 @@ void dc_sconfig_fill_defaults(struct dc_sconfig* config)
     config->msg_service   = -1;
     config->dtmf_duration = DEF_DTMF_DURATION;
     config->qhup          = 1u;
+    ast_copy_string(config->pin_agent_user, DEFAULT_PIN_AGENT_USER, sizeof(config->pin_agent_user));
 }
 
 #/* */
@@ -216,6 +217,12 @@ void dc_sconfig_fill(struct ast_config* cfg, const char* cat, struct dc_sconfig*
             ast_copy_string(config->exten, v->value, sizeof(config->exten));
         } else if (!strcasecmp(v->name, "language")) {
             ast_copy_string(config->language, v->value, sizeof(config->language)); /* set channel language */
+        } else if (!strcasecmp(v->name, "require_sim_lock")) {
+            config->require_sim_lock = ast_true(v->value) ? 1 : 0; /* 7mobile */
+        } else if (!strcasecmp(v->name, "pin_agent_socket")) {
+            ast_copy_string(config->pin_agent_socket, v->value, sizeof(config->pin_agent_socket));
+        } else if (!strcasecmp(v->name, "pin_agent_user")) {
+            ast_copy_string(config->pin_agent_user, v->value, sizeof(config->pin_agent_user));
         } else if (!strcasecmp(v->name, "group")) {
             config->group = (int)strtol(v->value, (char**)NULL, 10); /* group is set to 0 if invalid */
         } else if (!strcasecmp(v->name, "rxgain")) {
@@ -349,7 +356,8 @@ static int dc_sconfig_compare(const struct dc_sconfig* const cfg1, const struct 
            cfg1->multiparty != cfg2->multiparty || cfg1->dtmf != cfg2->dtmf || cfg1->moh != cfg2->moh || cfg1->query_time != cfg2->query_time ||
            cfg1->dsci != cfg2->dsci || cfg1->qhup != cfg2->qhup || cfg1->dtmf_duration != cfg2->dtmf_duration || cfg1->init_state != cfg2->init_state ||
            cfg1->call_waiting != cfg2->call_waiting || cfg1->msg_service != cfg2->msg_service || cfg1->msg_direct != cfg2->msg_direct ||
-           cfg1->msg_storage != cfg2->msg_storage;
+           cfg1->msg_storage != cfg2->msg_storage || cfg1->require_sim_lock != cfg2->require_sim_lock ||
+           strcmp(cfg1->pin_agent_socket, cfg2->pin_agent_socket) || strcmp(cfg1->pin_agent_user, cfg2->pin_agent_user);
 }
 
 static int dc_uconfig_compare(const struct dc_uconfig* const cfg1, const struct dc_uconfig* const cfg2)

@@ -17,11 +17,19 @@
 
 #include "chan_quectel.h" /* struct pvt */
 #include "helpers.h"
+#include "sim_agent.h" /* sim_wipe() */
+
+/* 7mobile: a command holding a PIN is logged as this, never as itself */
+#define CMD_TEXT(cmd) (((cmd)->flags & ATQ_CMD_FLAG_NOLOG) ? "(not logged)" : tmp_esc_nstr((cmd)->data, (cmd)->length))
 
 void at_queue_free_data(at_queue_cmd_t* const cmd)
 {
     if (cmd->data) {
         if (!(cmd->flags & ATQ_CMD_FLAG_STATIC)) {
+            /* 7mobile: a command that held a PIN is wiped before its memory is given back */
+            if (cmd->flags & ATQ_CMD_FLAG_NOLOG) {
+                sim_wipe(cmd->data, cmd->length);
+            }
             ast_free(cmd->data);
             cmd->data = NULL;
         }
@@ -97,7 +105,7 @@ at_queue_task_t* at_queue_add(struct cpvt* cpvt, const at_queue_cmd_t* cmds, uns
 
     if (e->cmdsno == 1u) {
         ast_debug(4, "[%s][%s] \xE2\x86\xB5 [%s][%s] %s%s\n", PVT_ID(pvt), at_cmd2str(e->cmds[0].cmd), at_res2str(e->cmds[0].res),
-                  tmp_esc_nstr(e->cmds[0].data, e->cmds[0].length), prio ? "after head" : "at tail", at_once ? " at once" : "");
+                  CMD_TEXT(&e->cmds[0]), prio ? "after head" : "at tail", at_once ? " at once" : "");
     } else {
         ast_debug(4, "[%s][%s] \xE2\x86\xB5 [%s] cmds:%u %s%s\n", PVT_ID(pvt), at_cmd2str(e->cmds[0].cmd), at_res2str(e->cmds[0].res), e->cmdsno,
                   prio ? "after head" : "at tail", at_once ? " at once" : "");
@@ -211,11 +219,11 @@ int at_queue_run(struct pvt* pvt)
             return fail;
         }
 
-        ast_debug(2, "[%s][%s] \xE2\x86\x92 [%s]\n", PVT_ID(pvt), at_cmd2str(cmd->cmd), tmp_esc_nstr(cmd->data, cmd->length));
+        ast_debug(2, "[%s][%s] \xE2\x86\x92 [%s]\n", PVT_ID(pvt), at_cmd2str(cmd->cmd), CMD_TEXT(cmd));
 
-        fail = pvt_direct_write(pvt, cmd->data, cmd->length);
+        fail = (cmd->flags & ATQ_CMD_FLAG_NOLOG) ? pvt_direct_write_quiet(pvt, cmd->data, cmd->length) : pvt_direct_write(pvt, cmd->data, cmd->length);
         if (fail) {
-            ast_log(LOG_ERROR, "[%s][%s] \xE2\xA5\x87 [%s]\n", PVT_ID(pvt), at_cmd2str(cmd->cmd), tmp_esc_nstr(cmd->data, cmd->length));
+            ast_log(LOG_ERROR, "[%s][%s] \xE2\xA5\x87 [%s]\n", PVT_ID(pvt), at_cmd2str(cmd->cmd), CMD_TEXT(cmd));
             at_queue_remove_cmd(pvt, cmd->res + 1);
         } else {
             /* set expire time */

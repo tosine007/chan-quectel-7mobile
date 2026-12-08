@@ -33,6 +33,8 @@
 #include "helpers.h"
 #include "mutils.h" /* STRLEN() */
 #include "smsdb.h"
+#include "sim_lock.h" /* 7mobile: the SIM's PIN */
+#include "sim_parse.h" /* sim_parse_iccid() */
 
 // ================================================================
 
@@ -242,7 +244,6 @@ static int at_response_ok(struct pvt* const pvt, const at_res_t at_res, const at
         case CMD_AT_CMEE:
         case CMD_AT_CGSN:
         case CMD_AT_CIMI:
-        case CMD_AT_CPIN:
         case CMD_AT_CCWA_SET:
         case CMD_AT_CCWA_STATUS:
         case CMD_AT_CHLD_2:
@@ -550,6 +551,27 @@ static int at_response_ok(struct pvt* const pvt, const at_res_t at_res, const at
             at_ok_response_dbg(3, pvt, ecmd, "ICCID obtained");
             break;
 
+        /* 7mobile: the SIM's PIN (sim_lock.c) */
+        case CMD_AT_CPIN:
+            at_ok_response_dbg(3, pvt, ecmd, NULL);
+            sim_after_cpin(pvt, 1);
+            break;
+
+        case CMD_AT_SIM_ICCID:
+            at_ok_response_dbg(3, pvt, ecmd, NULL);
+            break;
+
+        case CMD_AT_CLCK:
+            sim_after_clck(pvt, 1);
+            break;
+
+        case CMD_AT_PINC:
+        case CMD_AT_CPIN_ENTER:
+        case CMD_AT_CPWD:
+        case CMD_AT_CPIN_Q:
+            sim_step_done(pvt, ecmd->cmd, 1);
+            break;
+
         case CMD_ESC:
             at_ok_response_dbg(1, pvt, ecmd, "[SMS:%d] Message confirmed", safe_task_uid(task));
             break;
@@ -675,6 +697,11 @@ static int at_response_error(struct pvt* const pvt, const at_res_t at_res, const
             goto e_return;
 
         case CMD_AT_CPIN:
+            if (sim_flow(pvt)) {
+                /* 7mobile: sim_lock.c decides */
+                sim_after_cpin(pvt, 0);
+                break;
+            }
             at_err_response_err(pvt, ecmd, at_res, "Error checking PIN state");
             goto e_return;
 
@@ -938,6 +965,23 @@ static int at_response_error(struct pvt* const pvt, const at_res_t at_res, const
         case CMD_AT_CICCID:
         case CMD_AT_QCCID:
             at_err_response_wrn(pvt, ecmd, at_res, "Could not get ICCID");
+            break;
+
+        /* 7mobile: the SIM's PIN (sim_lock.c) */
+        case CMD_AT_SIM_ICCID:
+            at_err_response_dbg(2, pvt, ecmd, at_res, "The modem does not read the ICCID this way");
+            break;
+
+        case CMD_AT_CLCK:
+            sim_after_clck(pvt, 0);
+            break;
+
+        case CMD_AT_PINC:
+        case CMD_AT_CPIN_ENTER:
+        case CMD_AT_CPWD:
+        case CMD_AT_CPIN_Q:
+            at_err_response_dbg(2, pvt, ecmd, at_res, NULL);
+            sim_step_done(pvt, ecmd->cmd, 0);
             break;
 
         case CMD_USER:
@@ -1979,19 +2023,8 @@ static int at_response_cusd(struct pvt* const pvt, const struct ast_str* const r
 
 static int at_response_cpin(struct pvt* const pvt, const struct ast_str* const response)
 {
-    const int rv = at_parse_cpin(ast_str_buffer(response), ast_str_strlen(response));
-    switch (rv) {
-        case -1:
-            ast_log(LOG_ERROR, "[%s] Error parsing +CPIN message: %s\n", PVT_ID(pvt), ast_str_buffer(response));
-            break;
-        case 1:
-            ast_log(LOG_ERROR, "[%s] Needs PIN code!\n", PVT_ID(pvt));
-            break;
-        case 2:
-            ast_log(LOG_ERROR, "[%s] Needs PUK code!\n", PVT_ID(pvt));
-            break;
-    }
-    return rv;
+    /* 7mobile: the state matched whole, and acted on by sim_lock.c */
+    return sim_on_cpin_line(pvt, ast_str_buffer(response), ast_str_strlen(response));
 }
 
 /*!
@@ -2231,6 +2264,16 @@ static int at_response_creg(struct pvt* const pvt, int cereg, const struct ast_s
  * \retval -1 error
  */
 
+/* 7mobile: with the SIM lock, the module's own initialization waits until the SIM is unlocked (sim_lock.c) */
+static int vendor_initialization(struct pvt* const pvt, const at_vendor_init_t vendor)
+{
+    pvt->sim_vendor_init = vendor;
+    if (sim_flow(pvt)) {
+        return 0;
+    }
+    return at_enqueue_initialization_vendor(pvt);
+}
+
 static int at_response_cgmi(struct pvt* const pvt, const struct ast_str* const response)
 {
     ast_string_field_set(pvt, manufacturer, ast_str_buffer(response));
@@ -2240,16 +2283,16 @@ static int at_response_cgmi(struct pvt* const pvt, const struct ast_str* const r
         ast_verb(1, "[%s] Quectel module\n", PVT_ID(pvt));
         pvt->is_simcom = 0;
         pvt->has_voice = 0;
-        return at_enqueue_initialization_quectel(&pvt->sys_chan, CONF_SHARED(pvt, dsci));
+        return vendor_initialization(pvt, AT_VENDOR_INIT_QUECTEL);
     } else if (!strncasecmp(ast_str_buffer(response), MANUFACTURER_SIMCOM, STRLEN(MANUFACTURER_SIMCOM))) {
         ast_verb(1, "[%s] SimCOM module\n", PVT_ID(pvt));
         pvt->is_simcom = 1;
         pvt->has_voice = 0;
-        return at_enqueue_initialization_simcom(&pvt->sys_chan);
+        return vendor_initialization(pvt, AT_VENDOR_INIT_SIMCOM);
     } else {
         ast_log(LOG_WARNING, "[%s] Unknown module manufacturer: %s", PVT_ID(pvt), ast_str_buffer(response));
         pvt->has_voice = 0;
-        return at_enqueue_initialization_other(&pvt->sys_chan);
+        return vendor_initialization(pvt, AT_VENDOR_INIT_OTHER);
     }
 
     return 0;
@@ -2276,7 +2319,7 @@ static int at_response_cgmm(struct pvt* const pvt, const struct ast_str* const r
         ast_verb(1, "[%s] SimCOM module\n", PVT_ID(pvt));
         ast_string_field_set(pvt, manufacturer, MANUFACTURER_SIMCOM);
         pvt->is_simcom = 1;
-        return at_enqueue_initialization_simcom(&pvt->sys_chan);
+        return vendor_initialization(pvt, AT_VENDOR_INIT_SIMCOM);
     }
 
     return 0;
@@ -2337,6 +2380,19 @@ static int at_response_ccid(struct pvt* const pvt, const struct ast_str* const r
 static int at_response_xccid(struct pvt* const pvt, const struct ast_str* const response)
 {
     char* ccid;
+    char iccid[24];
+
+    /* 7mobile: the ICCID read before the PIN, digits only */
+    const at_queue_cmd_t* const ecmd = at_queue_head_cmd(pvt);
+    if (ecmd && ecmd->cmd == CMD_AT_SIM_ICCID) {
+        sim_on_line(pvt, ecmd->cmd, ast_str_buffer(response));
+        return 0;
+    }
+    if (!sim_parse_iccid(ast_str_buffer(response), iccid, sizeof(iccid))) {
+        ast_string_field_set(pvt, iccid, iccid);
+        ast_verb(2, "[%s] ICCID: %s\n", PVT_ID(pvt), pvt->iccid);
+        return 0;
+    }
 
     if (at_parse_xccid(ast_str_buffer(response), &ccid)) {
         ast_log(LOG_ERROR, "[%s] Error parsing CCID: '%s'\n", PVT_ID(pvt), ast_str_buffer(response));
@@ -3069,6 +3125,13 @@ int at_response(struct pvt* const pvt, const struct ast_str* const response, con
                     case CMD_AT_CCID:
                         ast_debug(2, "[%s] Got ICCID number\n", PVT_ID(pvt));
                         return at_response_ccid(pvt, response);
+
+                    /* 7mobile: +CRSM, +CLCK, +QPINC, ^CPIN */
+                    case CMD_AT_SIM_ICCID:
+                    case CMD_AT_CLCK:
+                    case CMD_AT_PINC:
+                        sim_on_line(pvt, ecmd->cmd, ast_str_buffer(response));
+                        return 0;
 
                     case CMD_USER:
                         return 0;

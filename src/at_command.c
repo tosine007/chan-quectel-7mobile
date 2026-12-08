@@ -135,10 +135,11 @@ int at_enqueue_at(struct cpvt* cpvt)
 /*!
  * \brief Enqueue initialization commands
  * \param cpvt -- cpvt structure
- * \param from_command -- begin initialization from this command in list
+ * \param stage -- AT_INIT_ALL, or (7mobile, with the SIM lock) AT_INIT_STAGE_A: up to the PIN question, with the
+ *        SIM's ICCID read first; AT_INIT_STAGE_B: the rest, from the IMSI
  * \return 0 on success
  */
-int at_enqueue_initialization(struct cpvt* cpvt)
+int at_enqueue_initialization(struct cpvt* cpvt, at_init_stage_t stage)
 {
     DECLARE_AT_CMD(at, "");
     DECLARE_AT_CMD(z, "Z");
@@ -153,6 +154,9 @@ int at_enqueue_initialization(struct cpvt* cpvt)
     DECLARE_AT_CMD(cgsn, "+CGSN");
     DECLARE_AT_CMD(cimi, "+CIMI");
     DECLARE_AT_CMD(cpin, "+CPIN?");
+    /* 7mobile: the SIM's ICCID, readable before its PIN: the SIM's own EF_ICCID file, else Quectel's command */
+    DECLARE_AT_CMD(crsm_iccid, "+CRSM=176,12258,0,0,10");
+    DECLARE_AT_CMD(qccid_sim, "+QCCID");
 
     DECLARE_AT_CMD(cops, "+COPS=3,0");
     DECLARE_AT_CMD(creg_2, "+CREG=2");
@@ -174,8 +178,11 @@ int at_enqueue_initialization(struct cpvt* cpvt)
         ATQ_CMD_DECLARE_ST(CMD_AT_CGMR, cgmr),      /* Get software version */
         ATQ_CMD_DECLARE_ST(CMD_AT_CMEE, cmee),      /* Set MS Error Report to 'ERROR' only, TODO: change to 1 or 2 and add support in response handlers */
         ATQ_CMD_DECLARE_ST(CMD_AT_CGSN, cgsn),      /* IMEI Read */
-        ATQ_CMD_DECLARE_ST(CMD_AT_CIMI, cimi),      /* IMSI Read */
+        /* 7mobile: the ICCID before the PIN (only with the SIM lock); either may be refused */
+        ATQ_CMD_DECLARE_STF(CMD_AT_SIM_ICCID, RES_OK, AT_CMD(crsm_iccid), ATQ_CMD_FLAG_IGNORE | ATQ_CMD_FLAG_SUPPRESS_ERROR),
+        ATQ_CMD_DECLARE_STF(CMD_AT_SIM_ICCID, RES_OK, AT_CMD(qccid_sim), ATQ_CMD_FLAG_IGNORE | ATQ_CMD_FLAG_SUPPRESS_ERROR),
         ATQ_CMD_DECLARE_ST(CMD_AT_CPIN, cpin),      /* Check is password authentication requirement and the remainder validation times */
+        ATQ_CMD_DECLARE_ST(CMD_AT_CIMI, cimi),      /* IMSI Read: after the PIN question (7mobile): a locked SIM gives none */
         ATQ_CMD_DECLARE_ST(CMD_AT_COPS_INIT, cops), /* Read operator name */
 
         ATQ_CMD_DECLARE_STI(CMD_AT_CREG_INIT, creg_2), /* GSM registration status setting */
@@ -200,9 +207,25 @@ int at_enqueue_initialization(struct cpvt* cpvt)
     at_queue_cmd_t dyn_cmd;
     int dyn_handled;
 
+    /* 7mobile: the stage's part of the list: A up to the PIN question, B from the IMSI */
+    unsigned first = 0, last = ARRAY_LEN(st_cmds);
+    for (in = 0; in < ARRAY_LEN(st_cmds); ++in) {
+        if (st_cmds[in].cmd == CMD_AT_CPIN) {
+            if (stage == AT_INIT_STAGE_A) {
+                last = in + 1;
+            } else if (stage == AT_INIT_STAGE_B) {
+                first = in + 1;
+            }
+            break;
+        }
+    }
+
     /* customize list */
-    for (in = out = 0; in < ARRAY_LEN(st_cmds); ++in) {
+    for (in = first, out = 0; in < last; ++in) {
         if (st_cmds[in].cmd == CMD_AT_Z && !CONF_SHARED(pvt, reset_modem)) {
+            continue;
+        }
+        if (st_cmds[in].cmd == CMD_AT_SIM_ICCID && stage != AT_INIT_STAGE_A) {
             continue;
         }
 
@@ -290,6 +313,55 @@ int at_enqueue_initialization(struct cpvt* cpvt)
         return at_queue_insert(cpvt, cmds, out, 0);
     }
     return 0;
+}
+
+/*!
+ * \brief The module's own initialization, chosen at +CGMI/+CGMM and held back until the SIM is unlocked (7mobile)
+ */
+int at_enqueue_initialization_vendor(struct pvt* pvt)
+{
+    const at_vendor_init_t vendor = (at_vendor_init_t)pvt->sim_vendor_init;
+    pvt->sim_vendor_init          = AT_VENDOR_INIT_NONE;
+    switch (vendor) {
+        case AT_VENDOR_INIT_QUECTEL:
+            return at_enqueue_initialization_quectel(&pvt->sys_chan, CONF_SHARED(pvt, dsci));
+        case AT_VENDOR_INIT_SIMCOM:
+            return at_enqueue_initialization_simcom(&pvt->sys_chan);
+        case AT_VENDOR_INIT_OTHER:
+            return at_enqueue_initialization_other(&pvt->sys_chan);
+        default:
+            ast_log(LOG_WARNING, "[%s] The module's initialization is not known yet\n", PVT_ID(pvt));
+            return 0;
+    }
+}
+
+/*!
+ * \brief Is the SIM's PIN switched on? (7mobile: a SIM ready at start-up, with require_sim_lock)
+ */
+int at_enqueue_clck_query(struct cpvt* cpvt)
+{
+    DECLARE_AT_CMD(clck, "+CLCK=\"SC\",2");
+    static const at_queue_cmd_t cmd = ATQ_CMD_DECLARE_STF(CMD_AT_CLCK, RES_OK, AT_CMD(clck), ATQ_CMD_FLAG_SUPPRESS_ERROR);
+    return at_queue_insert_const(cpvt, &cmd, 1, 0);
+}
+
+/*!
+ * \brief One step of the SIM's PIN (7mobile): a command the PIN helper waits for (sim_lock.c)
+ * \param data -- the command with its \r
+ * \param nolog -- it holds a PIN: never logged, wiped once written
+ * \param timeout_s -- how long the modem may take
+ * \return 0 on success
+ */
+int at_enqueue_sim_step(struct cpvt* cpvt, at_cmd_t cmd, const char* data, int nolog, int timeout_s)
+{
+    const unsigned flags = ATQ_CMD_FLAG_SUPPRESS_ERROR | (nolog ? ATQ_CMD_FLAG_NOLOG : 0);
+    at_queue_cmd_t at_cmd = ATQ_CMD_DECLARE_DYNFT(cmd, RES_OK, flags, timeout_s, 0);
+    at_cmd.length         = strlen(data);
+    at_cmd.data           = ast_strdup(data);
+    if (!at_cmd.data) {
+        return -1;
+    }
+    return at_queue_insert(cpvt, &at_cmd, 1, 0);
 }
 
 int at_enqueue_initialization_quectel(struct cpvt* cpvt, unsigned int dsci)

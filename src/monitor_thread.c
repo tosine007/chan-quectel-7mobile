@@ -20,6 +20,7 @@
 #include "channel.h"
 #include "eventfd.h"
 #include "helpers.h"
+#include "sim_lock.h"
 #include "smsdb.h"
 #include "tty.h"
 
@@ -181,7 +182,9 @@ static void pvt_monitor_threadproc(struct pvt* const pvt)
     int fd[2] = {pvt->data_fd, pvt->monitor_thread_event};
 
     /* schedule initilization */
-    if (at_enqueue_initialization(&pvt->sys_chan)) {
+    /* 7mobile: the SIM is read afresh; with the SIM lock, start-up stops at the PIN question (sim_lock.c goes on) */
+    sim_on_connect(pvt);
+    if (at_enqueue_initialization(&pvt->sys_chan, sim_flow(pvt) ? AT_INIT_STAGE_A : AT_INIT_ALL)) {
         ast_log(LOG_ERROR, "[%s] Error adding initialization commands to queue\n", dev);
         goto e_cleanup;
     }

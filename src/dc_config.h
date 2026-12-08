@@ -74,6 +74,12 @@ typedef struct dc_sconfig {
     int msg_service;
     tristate_bool_t msg_direct;
     message_storage_t msg_storage; /*! MESSAGE_STORAGE_AUTO */
+
+    /* 7mobile: the SIM's PIN from the 7mobile agent (docs/SIM-PINS.md of 7mobile-c2c, section 5) */
+    unsigned int require_sim_lock:1; /*!< refuse a SIM whose PIN is switched off; 0 */
+    char pin_agent_socket[PATHLEN];  /*!< the agent's socket; "": no agent */
+    char pin_agent_user[32];         /*!< the user the agent runs as: whoever else serves the socket is refused */
+#define DEFAULT_PIN_AGENT_USER "sevenmobile"
 } dc_sconfig_t;
 
 /* Global settings */

@@ -60,6 +60,7 @@
 #include "error.h"
 #include "eventfd.h"
 #include "helpers.h"
+#include "sim_lock.h" /* 7mobile: the SIM's PIN */
 #include "monitor_thread.h"
 #include "msg_tech.h"
 #include "mutils.h" /* ARRAY_LEN() */
@@ -121,6 +122,8 @@ void pvt_disconnect(struct pvt* pvt)
     }
 
     at_queue_flush(pvt);
+    /* 7mobile: the PIN helper's step ends, and it stops */
+    sim_on_disconnect(pvt);
 
     if (CONF_UNIQ(pvt, uac) > TRIBOOL_FALSE) {
         if (pvt->icard) {
@@ -158,9 +161,13 @@ void pvt_disconnect(struct pvt* pvt)
     ast_string_field_set(pvt, manufacturer, NULL);
     ast_string_field_set(pvt, model, NULL);
     ast_string_field_set(pvt, firmware, NULL);
-    ast_string_field_set(pvt, imei, NULL);
+    /* 7mobile: a stopped device keeps its IMEI and its SIM's ICCID, so its report still names the modem and the SIM
+       (sim_on_connect clears them at start-up) */
+    if (pvt->desired_state != DEV_STATE_STOPPED) {
+        ast_string_field_set(pvt, imei, NULL);
+        ast_string_field_set(pvt, iccid, NULL);
+    }
     ast_string_field_set(pvt, imsi, NULL);
-    ast_string_field_set(pvt, iccid, NULL);
     ast_string_field_set(pvt, location_area_code, NULL);
     ast_string_field_set(pvt, network_name, NULL);
     ast_string_field_set(pvt, short_network_name, NULL);
@@ -298,6 +305,7 @@ static void pvt_destroy(void* obj)
     SCOPED_AO2LOCK(pvtl, obj);
     struct pvt* const pvt = (struct pvt* const)obj;
     ast_string_field_free_memory(pvt);
+    sim_destroy(pvt);
 }
 
 // device manager
@@ -1196,6 +1204,8 @@ void pvt_get_status(const struct pvt* const pvt, struct ast_json* status)
     SET_PVT_STRING_FIELD(status, imei);
     SET_PVT_STRING_FIELD(status, imsi);
     SET_PVT_STRING_FIELD(status, iccid);
+    /* 7mobile: the SIM's state (SIM PIN, SIM PUK, PIN OFF...) */
+    ast_json_object_set(status, "sim", ast_json_string_create(sim_state_str(pvt)));
     SET_PVT_STRING_FIELD(status, location_area_code);
     SET_PVT_STRING_FIELD(status, cell_id);
     SET_PVT_STRING_FIELD(status, band);
@@ -1234,6 +1244,7 @@ static struct pvt* pvt_create(const pvt_config_t* settings)
     pvt->incoming_sms_index   = -1;
     pvt->incoming_sms_type    = RES_UNKNOWN;
     pvt->desired_state        = SCONFIG(settings, init_state);
+    sim_init(pvt); /* 7mobile: the SIM's PIN (sim_lock.c) */
 
     ast_string_field_init(pvt, 14);
     ast_string_field_set(pvt, provider_name, "NONE");
@@ -1501,7 +1512,12 @@ void* pvt_get_silence_buffer(struct pvt* const pvt) { return pvt->silence_buf; }
 int pvt_direct_write(struct pvt* pvt, const char* buf, size_t count)
 {
     ast_debug(5, "[%s] [%s]\n", PVT_ID(pvt), tmp_esc_nstr(buf, count));
+    return pvt_direct_write_quiet(pvt, buf, count);
+}
 
+/* 7mobile: the same, never logged (a command with a PIN in it) */
+int pvt_direct_write_quiet(struct pvt* pvt, const char* buf, size_t count)
+{
     const size_t wrote = fd_write_all(pvt->data_fd, buf, count);
     ast_atomic_fetchadd_uint32(&PVT_STAT(pvt, d_write_bytes), wrote);
     if (wrote != count) {
@@ -1669,6 +1685,8 @@ static void public_state_fini(struct public_state* const state)
 
     dev_manager_stop(state);
     devices_finish(state);
+    /* 7mobile: no SIM PIN helper outlives the module */
+    sim_helpers_shutdown(20000);
 
     eventfd_close(&state->dev_manager_event);
     ast_threadpool_shutdown(state->threadpool);

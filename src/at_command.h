@@ -120,6 +120,12 @@
     _(AT_CCID, "AT+CCID")                           \
     _(AT_CICCID, "AT+CICCID")                       \
     _(AT_QCCID, "AT+QCCID")                         \
+    _(AT_SIM_ICCID, "AT+CRSM/QCCID (SIM)")          \
+    _(AT_CLCK, "AT+CLCK=\"SC\",2")                \
+    _(AT_PINC, "AT+QPINC/^CPIN")                    \
+    _(AT_CPIN_ENTER, "AT+CPIN=")                    \
+    _(AT_CPWD, "AT+CPWD")                           \
+    _(AT_CPIN_Q, "AT+CPIN? (SIM)")                  \
     _(ESC, "ESC")
 
 /* AT_COMMANDS_TABLE */
@@ -133,7 +139,15 @@ struct cpvt;
 
 const char* at_cmd2str(at_cmd_t cmd);
 int at_enqueue_at(struct cpvt* cpvt);
-int at_enqueue_initialization(struct cpvt* cpvt);
+/* 7mobile: with the SIM lock, start-up stops at the PIN question (stage A) and goes on from the IMSI once the SIM is
+   unlocked (stage B); the module's own initialization waits for stage B (sim_lock.c) */
+typedef enum { AT_INIT_ALL = 0, AT_INIT_STAGE_A, AT_INIT_STAGE_B } at_init_stage_t;
+typedef enum { AT_VENDOR_INIT_NONE = 0, AT_VENDOR_INIT_QUECTEL, AT_VENDOR_INIT_SIMCOM, AT_VENDOR_INIT_OTHER } at_vendor_init_t;
+
+int at_enqueue_initialization(struct cpvt* cpvt, at_init_stage_t stage);
+int at_enqueue_initialization_vendor(struct pvt* pvt);
+int at_enqueue_clck_query(struct cpvt* cpvt);
+int at_enqueue_sim_step(struct cpvt* cpvt, at_cmd_t cmd, const char* data, int nolog, int timeout_s);
 int at_enqueue_initialization_quectel(struct cpvt*, unsigned int);
 int at_enqueue_initialization_simcom(struct cpvt*);
 int at_enqueue_initialization_other(struct cpvt*);

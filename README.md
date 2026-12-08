@@ -14,6 +14,79 @@ itself from IchthysMaranatha, t4rd15 and chan_dongle. GPLv2, as all of them. His
 - `sim-pin`: 7mobile's work. The three `uac-ext` fixes not on `main` (one already was), these documents, and SIM cards
   with their PIN on, unlocked with the PIN from the 7mobile agent (as 7mobile's chan_dongle fork does).
 
+## SIM lock (7mobile)
+
+This fork runs SIM cards with their PIN switched on, unlocked with the PIN the 7mobile agent gets from the 7mobile app
+(7mobile-c2c, `docs/SIM-PINS.md`; the agent is `gateway/agent/`). A SIM taken out of its gateway is then useless, and
+nobody at the gateway knows its PIN. It is the same design as 7mobile's chan_dongle fork (`sim-pin` branch), fitted to
+this driver. Settings, in `[defaults]` or per device:
+
+    require_sim_lock=yes                             ; refuse a SIM whose PIN is switched off
+    pin_agent_socket=/run/7mobile/sim-security.sock  ; ask the agent for a SIM's PIN
+    pin_agent_user=sevenmobile                       ; the user the agent runs as
+
+Without them, the module behaves as upstream (apart from `PH-SIM PIN` and `SIM PIN2` no longer read as `SIM PIN`).
+With either of the first two set, start-up runs in two stages:
+
+1. **Up to the PIN question:** AT, ATZ, ATE0, CSCS, CGMI, CGMM, CGMR, CMEE, CGSN (the IMEI), the SIM's ICCID
+   (`AT+CRSM=176,12258,0,0,10`, the SIM's own file, else `AT+QCCID`), then `AT+CPIN?`. The module's own initialization
+   (the Quectel settings, chosen at `+CGMI`) is held back.
+2. **The rest, from the IMSI**, then the module's own initialization, once the SIM is ready.
+
+What the SIM's state means:
+
+* **READY**: with `require_sim_lock`, its PIN must be switched on (`AT+CLCK="SC",2` answering 1); start-up goes on.
+* **SIM PIN**: with no ICCID read, or no agent set, the device is stopped (a PIN is never guessed by a modem's
+  position). Otherwise a helper thread (one per device; the device's own work never waits for it) asks the agent on its
+  Unix socket, after checking the socket is the agent's (`SO_PEERCRED`). It reads the PIN attempts left (`AT+QPINC`) and
+  never uses the SIM's last one: a PIN is tried only while 2 or more are left, or only once when the modem cannot tell.
+  It enters the PIN, changes it when the agent says so (`AT+CPWD`, for a PIN a person has seen), waits for the SIM,
+  lets start-up go on, and tells the agent what the SIM did (with its IMSI). When the agent refuses or cannot be reached,
+  the device waits and asks again (nothing is kept here). A SIM that refuses its PIN stops the device. When the agent
+  answers `reset` (the app's IMSI check failed), the modem is reset, which locks its SIM again.
+* **SIM PUK**: never automatic: the device is stopped.
+* **PH-SIM PIN, SIM PIN2** and other states: stopped. **NOT INSERTED**, **NOT READY**, or no answer: the device
+  reconnects and the device manager tries again.
+
+A stopped device stays stopped until `quectel start <device>`, and keeps its IMEI, its SIM's ICCID and the SIM's state
+(`SIM PUK`, `PIN OFF` for a SIM refused by `require_sim_lock`, ...) so the agent's report can say which modem and SIM
+stopped and why; start-up reads them afresh. A PIN is never written to a log, at any debug level: its commands are
+logged as `(not logged)`, and every buffer that held one is wiped.
+
+**Shown:** `quectel show device state` (`ICCID`, `SIM`), `quectel show device settings` (the three settings), and
+`sim` in `QUECTEL_STATUS_EX`. **AMI events** (each with `Device`, `ICCID` and a `Message` saying why):
+`QuectelSimLocked`, `QuectelSimUnlocked`, `QuectelSimPinRejected`, `QuectelSimPukRequired`, `QuectelSimRefused`.
+Never a PIN.
+
+**The agent's socket** (`src/sim_agent.h`): one JSON object per line, one answer per line.
+
+    {"op":"pin","device":"quectel0","iccid":"8923...","imei":"8612..."}
+      -> {"unlock_id":12,"pin":"..."}                     unlock with pin
+      -> {"unlock_id":12,"pin":"...","pending":"..."}     try pending first (2 or more attempts left), then pin
+      -> {"unlock_id":12,"pin":"...","new_pin":"..."}     unlock with pin, then change it to new_pin
+      -> {"refused":"word","retry_in":30}                 nothing given: ask again in retry_in seconds
+    {"op":"result","device":"quectel0","unlock_id":12,"iccid":"...","result":"unlocked","imsi":"...","used":"pin"}
+      -> {"ok":true,"reset":false}                        reset: restart the modem (its SIM must not be used)
+
+Results: `unlocked`, `rotated`, `rotate_failed`, `rejected` (with `"rejected":["pending","pin"]`), `timeout` (only
+the last attempt left).
+
+**Tests:**
+
+* `ctest -L SIM` in the build directory: the parsers (42 checks) and the agent's socket client against a fake agent
+  (40: answers, refusals, a socket served by another user, a silent agent, garbage).
+* `test/sim/e2e.py`: a real Asterisk with this module, a simulated EC25-EUX on pseudo-terminals
+  (`test/sim/fake_ec25.py`) and a fake agent, in 11 scenarios (65 checks): a locked SIM unlocked; a PIN changed; a
+  wrong PIN (one attempt, then stopped); a pending PIN then the recorded one; only the last attempt left; PIN off; PUK;
+  the agent refusing then giving; the agent away at power-up; a reset asked by the app; no SIM lock settings (upstream's
+  start-up). In each, the full log at debug 10 is searched for the PINs, and Asterisk must stop cleanly.
+
+      ASTERISK=/usr/sbin/asterisk ASTERISK_DATADIR=/var/lib/asterisk CHAN_QUECTEL_SO=build/src/chan_quectel.so test/sim/e2e.py
+
+* Built with no new warnings against Asterisk 20.22.0, 21.12.3 and 22.12.0.
+* **Not yet: a real EC25-EUX** with a locked MTN and a locked Airtel SIM (the ICCID read before the PIN, the attempts
+  left, an unlock, a PIN change, a reset locking the SIM again). 7mobile-c2c's `docs/STAGING-GATES.md` lists it.
+
 ----
 
 # Asterisk channel driver for *Quectel* and *SimCOM* modules

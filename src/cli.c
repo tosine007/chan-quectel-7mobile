@@ -23,6 +23,7 @@
 
 #include "chan_quectel.h" /* devices */
 #include "error.h"
+#include "sim_lock.h" /* 7mobile: sim_state_str() */
 #include "helpers.h" /* ARRAY_LEN() send_ccwa_set() send_reset() send_sms() send_ussd() */
 
 #define CLI_ALIASES(fn, cmdd, usage1, usage2)                                           \
@@ -145,6 +146,9 @@ static char* cli_show_device_settings(struct ast_cli_entry* e, int cmd, struct a
     ast_cli(a->fd, "  Context                 : %s\n", CONF_SHARED(pvt, context));
     ast_cli(a->fd, "  Exten                   : %s\n", CONF_SHARED(pvt, exten));
     ast_cli(a->fd, "  Group                   : %d\n", CONF_SHARED(pvt, group));
+    ast_cli(a->fd, "  Require SIM lock        : %s\n", AST_CLI_YESNO(CONF_SHARED(pvt, require_sim_lock)));
+    ast_cli(a->fd, "  PIN agent socket        : %s\n", S_OR(CONF_SHARED(pvt, pin_agent_socket), "(none)"));
+    ast_cli(a->fd, "  PIN agent user          : %s\n", CONF_SHARED(pvt, pin_agent_user));
     ast_cli(a->fd, "  Used Notifications      : %s\n", S_COR(CONF_SHARED(pvt, dsci), "DSCI", "CCINFO"));
     ast_cli(a->fd, "  16kHz audio             : %s\n", AST_CLI_YESNO(CONF_UNIQ(pvt, slin16)));
     ast_cli(a->fd, "  RX gain                 : %d\n", CONF_SHARED(pvt, rxgain));
@@ -212,6 +216,7 @@ static char* cli_show_device_state(struct ast_cli_entry* e, int cmd, struct ast_
     ast_cli(a->fd, "  IMEI                    : %s\n", pvt->imei);
     ast_cli(a->fd, "  IMSI                    : %s\n", pvt->imsi);
     ast_cli(a->fd, "  ICCID                   : %s\n", pvt->iccid);
+    ast_cli(a->fd, "  SIM                     : %s%s\n", sim_state_str(pvt), pvt->sim_helper ? " (asking the 7mobile agent for its PIN)" : "");
     ast_cli(a->fd, "  GSM Registration Status : %s\n", gsm_regstate2str(pvt->gsm_reg_status));
     ast_cli(a->fd, "  RSSI                    : %d, %s\n", pvt->rssi, ast_str_buffer(rssi_str));
     ast_cli(a->fd, "  Access technology       : %s\n", sys_act2str(pvt->act));

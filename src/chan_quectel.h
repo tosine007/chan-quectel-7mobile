@@ -173,6 +173,23 @@ typedef struct pvt {
     volatile restate_time_t restart_time; /*!< time when change state */
     volatile dev_state_t current_state;   /*!< current state */
 
+    /* 7mobile: the SIM's PIN (sim_lock.c; docs/SIM-PINS.md of 7mobile-c2c, sections 5 and 15) */
+    char sim_state_name[24];      /*!< the SIM's state as +CPIN last gave it ("PIN OFF" when refused for that) */
+    int sim_state;                /*!< sim_state_t */
+    int sim_lock_on;              /*!< +CLCK: the PIN switched on (1), off (0), unknown (-1) */
+    int sim_pin_tries;            /*!< PIN attempts left, -1 unknown */
+    unsigned int sim_vendor_init; /*!< at_vendor_init_t: the module's own initialization, held back until stage B */
+    unsigned int sim_helper:1;    /*!< a PIN helper thread runs for sim_helper_gen */
+    unsigned int sim_helper_gen;
+    ast_mutex_t sim_mutex;        /*!< guards sim_generation and sim_step; taken after the device's own lock */
+    ast_cond_t sim_cond;          /*!< a step done, a disconnect */
+    unsigned int sim_generation;  /*!< bumped at each disconnect: a helper from before stops */
+    struct {
+        int cmd; /*!< at_cmd_t the helper waits for */
+        unsigned int done:1;
+        unsigned int ok  :1;
+    } sim_step;
+
     pvt_config_t settings; /*!< all device settings from config file */
     pvt_state_t state;     /*!< state */
     pvt_stat_t stat;       /*!< various statistics */
@@ -223,6 +240,7 @@ void* pvt_get_silence_buffer(struct pvt* const);
 
 /* direct device write, dangerouse */
 int pvt_direct_write(struct pvt* pvt, const char* buf, size_t count);
+int pvt_direct_write_quiet(struct pvt* pvt, const char* buf, size_t count);
 
 static inline int pvt_direct_write_str(struct pvt* pvt, struct ast_str* str) { return pvt_direct_write(pvt, ast_str_buffer(str), ast_str_strlen(str)); }
 
