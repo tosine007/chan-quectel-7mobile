@@ -1,0 +1,15 @@
+# 7mobile: one EC25-EUX module (its IMEI is %i) set up before chan_quectel uses it (7mobile-ec25-preflight).
+# Started by udev (70-7mobile-quectel.rules) when the module's AT port appears: at boot that is before Asterisk starts;
+# a module plugged in later is set up then, and the 7mobile agent adds it to quectel.conf once it is ready.
+[Unit]
+Description=7mobile: EC25 module %i set up
+Before=asterisk.service
+BindsTo=dev-quectel-%i-at.device
+After=dev-quectel-%i-at.device
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/7mobile-ec25-preflight /dev/quectel/%i/at
+# 2: restarting (it runs again when the module comes back); 3: busy (chan_quectel has it, which is fine)
+SuccessExitStatus=2 3
+TimeoutStartSec=120

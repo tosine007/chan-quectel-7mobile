@@ -5,7 +5,8 @@
 #
 # The IMEI is read once per plug-in (AT+CGSN on the AT port only) and kept in /run/7mobile/quectel, so later events
 # (udevadm trigger) never open a port chan_quectel holds. Install: this file in /etc/udev/rules.d, 7mobile-quectel-id
-# in /usr/lib/udev (README, "Modems named by their IMEI").
+# in /usr/lib/udev, 7mobile-ec25-preflight in /usr/local/sbin and 7mobile-ec25-preflight@.service in
+# /etc/systemd/system (README, "Modems named by their IMEI" and "Each module set up before use").
 
 ACTION=="remove", SUBSYSTEM=="tty", KERNEL=="ttyUSB*", RUN+="/usr/lib/udev/7mobile-quectel-id forget $env{DEVPATH}", GOTO="sevenmobile_quectel_end"
 ACTION=="remove", GOTO="sevenmobile_quectel_end"
@@ -13,6 +14,8 @@ ACTION=="remove", GOTO="sevenmobile_quectel_end"
 SUBSYSTEM=="tty", KERNEL=="ttyUSB*", ATTRS{idVendor}=="2c7c", ATTRS{idProduct}=="0125", ATTRS{bInterfaceNumber}=="02", \
   IMPORT{program}="/usr/lib/udev/7mobile-quectel-id tty $devnode $env{DEVPATH}"
 SUBSYSTEM=="tty", ENV{QUECTEL_IMEI}=="?*", SYMLINK+="quectel/$env{QUECTEL_IMEI}/at", GROUP="dialout", MODE="0660"
+# and set up before chan_quectel uses it (7mobile-ec25-preflight@.service): at boot, before Asterisk; when plugged in later
+SUBSYSTEM=="tty", ENV{QUECTEL_IMEI}=="?*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="7mobile-ec25-preflight@$env{QUECTEL_IMEI}.service"
 
 SUBSYSTEM=="sound", KERNEL=="card*", ACTION=="add", ATTRS{idVendor}=="2c7c", ATTRS{idProduct}=="0125", \
   RUN+="/usr/lib/udev/7mobile-quectel-id card $env{DEVPATH}"

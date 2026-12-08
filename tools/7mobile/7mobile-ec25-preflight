@@ -1,0 +1,251 @@
+#!/bin/bash
+# 7mobile: sets up each Quectel EC25-EUX before chan_quectel uses it: its USB audio, VoLTE, the port its URCs come on,
+# and its audio gains (doc/EC25-UAC.md, "Required runtime EC25 settings").
+#
+#   7mobile-ec25-preflight [--check] [PORT...]
+#
+# PORT: a module's AT port; by default every /dev/quectel/<IMEI>/at (70-7mobile-quectel.rules). With --check, nothing
+# is written: the report says what would change.
+#
+# Settings that only take effect after a restart (USB audio, the MBN profile, IMS, the IMS context) are saved (AT&W)
+# and the module restarted (AT+CFUN=1,1); when it comes back, udev runs this again for it, which then finds nothing to
+# change. A module that does not keep them is restarted at most MAX_RESETS times, then marked failed.
+#
+# Never touches the SIM (no PIN command is sent), and never writes to a port chan_quectel holds (its flock). When done,
+# writes $STATE/<IMEI>.json ("status": "ready", the firmware, IMS registration...): the 7mobile agent adds a module
+# to quectel.conf only once it is ready.
+#
+# Exit status: 0 every module ready (with --check: nothing to change); 1 with --check: something to change;
+# 2 a module restarting; 3 a port busy; 4 a port not answering; 5 not an EC25; 6 a module that would not keep its
+# settings. The highest wins.
+#
+# Settings, in /etc/7mobile/ec25.conf (shell variables), with their defaults:
+#   UAC=1            USB audio on (chan_quectel's uac=on)
+#   VOLTE=1          the MBN profile chosen by the module, IMS on, the IMS context
+#   IMS_APN=ims      the IMS context's APN (context 5)
+#   RXGAIN=16384     AT+QRXGAIN (2x unity: chan_quectel's capture to parity)
+#   MICGAIN=4096     AT+QMIC (both gains, 0.5x: no clipping on the way back)
+#   MAX_RESETS=2
+# For tests: SETTINGS, STATE (default /run/7mobile/ec25), AT_TIMEOUT (default 5 s).
+
+SETTINGS=${SETTINGS:-/etc/7mobile/ec25.conf}
+UAC=1
+VOLTE=1
+IMS_APN=ims
+RXGAIN=16384
+MICGAIN=4096
+MAX_RESETS=2
+# shellcheck source=/dev/null
+[ -r "$SETTINGS" ] && . "$SETTINGS"
+STATE=${STATE:-/run/7mobile/ec25}
+AT_TIMEOUT=${AT_TIMEOUT:-5}
+
+CHECK=0
+if [ "${1:-}" = --check ]; then
+    CHECK=1
+    shift
+fi
+
+log() { echo "$*"; }
+
+imei_valid() {
+    local imei=$1 sum=0 i d
+    [[ $imei =~ ^[0-9]{15}$ ]] || return 1
+    for ((i = 0; i < 15; i++)); do
+        d=${imei:i:1}
+        if ((i % 2 == 1)); then
+            d=$((d * 2))
+            ((d > 9)) && d=$((d - 9))
+        fi
+        sum=$((sum + d))
+    done
+    ((sum % 10 == 0))
+}
+
+# at CMD: sends one command; AT_LINES gets its answer's lines, AT_STATUS OK, ERROR or TIMEOUT.
+at() {
+    local line
+    AT_LINES=()
+    AT_STATUS=TIMEOUT
+    printf '%s\r' "$1" >&"$FD"
+    while IFS= read -r -t "$AT_TIMEOUT" line <&"$FD"; do
+        line=${line//$'\r'/}
+        [ -z "$line" ] && continue
+        [ "$line" = "$1" ] && continue # an echo
+        case $line in
+            OK)
+                AT_STATUS=OK
+                return 0
+                ;;
+            ERROR | "+CME ERROR"* | "+CMS ERROR"*)
+                AT_STATUS=ERROR
+                return 1
+                ;;
+        esac
+        AT_LINES+=("$line")
+    done
+    return 1
+}
+
+# the first answer line starting with PREFIX (without it), or the first line when PREFIX is ""
+answer() {
+    local line
+    for line in "${AT_LINES[@]}"; do
+        if [ -z "$1" ] || [[ $line == "$1"* ]]; then
+            echo "${line#"$1"}"
+            return 0
+        fi
+    done
+    return 1
+}
+
+json_str() { local v=${1//\\/\\\\}; printf '"%s"' "${v//\"/\\\"}"; }
+
+# One module. Its status (0..6) is returned.
+preflight() {
+    local port=$1 imei model fw eux usbcfg uac_now autosel ims_now ims_reg ctx5 urc rx mic band
+    local live=() reboot=() c resets=0
+
+    exec {FD}<>"$port" 2>/dev/null || { log "$port: cannot be opened"; return 4; }
+    if ! flock -n "$FD"; then
+        log "$port: busy (chan_quectel has it): left as it is"
+        exec {FD}<&-
+        return 3
+    fi
+    stty -F "$port" 115200 raw -echo -echoe -echok -echoctl -echoke 2>/dev/null
+    at ATE0
+    if ! at AT; then
+        log "$port: not answering"
+        exec {FD}<&-
+        return 4
+    fi
+
+    at AT+CGSN
+    imei=$(answer "+CGSN: " || answer "")
+    imei=${imei//\"/}
+    if ! imei_valid "$imei"; then
+        log "$port: no IMEI ('$imei')"
+        exec {FD}<&-
+        return 4
+    fi
+    at AT+CGMM
+    model=$(answer "")
+    if [[ $model != EC25* ]]; then
+        log "[$imei] $port: '$model' is not an EC25: left as it is"
+        exec {FD}<&-
+        return 5
+    fi
+    at AT+QGMR
+    fw=$(answer "")
+    eux=false
+    [[ $fw == EC25EUX* ]] && eux=true
+    $eux || log "[$imei] firmware $fw is not an EC25-EUX one: set up all the same; check its bands (staging gate)"
+
+    # what it has now
+    at 'AT+QCFG="USBCFG"'
+    usbcfg=$(answer '+QCFG: "USBCFG",')
+    uac_now=${usbcfg##*,}
+    at 'AT+QMBNCFG="AutoSel"'
+    autosel=$(answer '+QMBNCFG: "AutoSel",')
+    at 'AT+QCFG="ims"'
+    c=$(answer '+QCFG: "ims",')
+    ims_now=${c%%,*}
+    ims_reg=${c#*,}
+    at 'AT+CGDCONT?'
+    ctx5=$(answer '+CGDCONT: 5,')
+    at 'AT+QURCCFG="urcport"'
+    urc=$(answer '+QURCCFG: "urcport",')
+    urc=${urc//\"/}
+    at 'AT+QRXGAIN?'
+    rx=$(answer '+QRXGAIN: ')
+    at 'AT+QMIC?'
+    mic=$(answer '+QMIC: ')
+    at 'AT+QCFG="band"'
+    band=$(answer '+QCFG: "band",')
+
+    # what it needs
+    if [ -n "$usbcfg" ] && [ "$uac_now" != "$UAC" ]; then
+        reboot+=("AT+QCFG=\"USBCFG\",${usbcfg%,*},$UAC")
+    elif [ -z "$usbcfg" ]; then
+        log "[$imei] its USB configuration cannot be read: USB audio left as it is"
+    fi
+    if [ "$VOLTE" = 1 ]; then
+        [ "$autosel" = 1 ] || reboot+=('AT+QMBNCFG="AutoSel",1')
+        [[ $ctx5 == '"IPV4V6","'"$IMS_APN"'"'* ]] || reboot+=("AT+CGDCONT=5,\"IPV4V6\",\"$IMS_APN\"")
+        [ "$ims_now" = 1 ] || reboot+=('AT+QCFG="ims",1')
+    fi
+    [ "$urc" = usbat ] || live+=('AT+QURCCFG="urcport","usbat"')
+    [ "$rx" = "$RXGAIN" ] || live+=("AT+QRXGAIN=$RXGAIN")
+    [ "$mic" = "$MICGAIN,$MICGAIN" ] || live+=("AT+QMIC=$MICGAIN,$MICGAIN")
+
+    if [ $CHECK = 1 ]; then
+        log "[$imei] $model $fw: USB audio ${uac_now:-?}, MBN AutoSel ${autosel:-?}, IMS ${ims_now:-?} (registered ${ims_reg:-?}), IMS context ${ctx5:-none}, URCs on ${urc:-?}, gains rx ${rx:-?} mic ${mic:-?}, bands ${band:-?}"
+        for c in "${reboot[@]}" "${live[@]}"; do log "[$imei] would send $c"; done
+        exec {FD}<&-
+        [ ${#reboot[@]} -eq 0 ] && [ ${#live[@]} -eq 0 ] && return 0
+        return 1
+    fi
+
+    for c in "${live[@]}"; do
+        at "$c" && log "[$imei] $c" || log "[$imei] $c: $AT_STATUS"
+    done
+    if [ ${#reboot[@]} -gt 0 ]; then
+        mkdir -p "$STATE"
+        resets=$(cat "$STATE/$imei.resets" 2>/dev/null || echo 0)
+        if [ "$resets" -ge "$MAX_RESETS" ]; then
+            log "[$imei] does not keep its settings after $resets restarts: marked failed (${reboot[*]})"
+            printf '{"imei":%s,"port":%s,"status":"failed","why":"settings not kept after %s restarts","firmware":%s}\n' \
+                "$(json_str "$imei")" "$(json_str "$port")" "$resets" "$(json_str "$fw")" > "$STATE/$imei.json"
+            exec {FD}<&-
+            return 6
+        fi
+        for c in "${reboot[@]}"; do
+            at "$c" && log "[$imei] $c" || log "[$imei] $c: $AT_STATUS"
+        done
+        at 'AT&W'
+        echo $((resets + 1)) > "$STATE/$imei.resets"
+        printf '{"imei":%s,"port":%s,"status":"restarting","firmware":%s}\n' "$(json_str "$imei")" "$(json_str "$port")" "$(json_str "$fw")" > "$STATE/$imei.json"
+        log "[$imei] saved; restarting the module (it comes back on its own, and this runs again for it)"
+        at 'AT+CFUN=1,1'
+        exec {FD}<&-
+        return 2
+    fi
+
+    # USB audio: QPCMV cycled, as after any re-plug or restart the module reports 1,2 while no audio flows
+    if [ "$UAC" = 1 ]; then
+        at 'AT+QPCMV=0'
+        at 'AT+QPCMV=1,2'
+    fi
+    at 'AT+QCFG="ims"'
+    c=$(answer '+QCFG: "ims",')
+    ims_reg=${c#*,}
+    exec {FD}<&-
+
+    mkdir -p "$STATE"
+    rm -f "$STATE/$imei.resets"
+    printf '{"imei":%s,"port":%s,"status":"ready","model":%s,"firmware":%s,"eux":%s,"uac":%s,"volte":%s,"ims_registered":%s,"bands":%s,"at":%s}\n' \
+        "$(json_str "$imei")" "$(json_str "$port")" "$(json_str "$model")" "$(json_str "$fw")" "$eux" "$([ "$UAC" = 1 ] && echo true || echo false)" \
+        "$([ "$VOLTE" = 1 ] && echo true || echo false)" "$([ "$ims_reg" = 1 ] && echo true || echo false)" "$(json_str "$band")" "$(date +%s)" \
+        > "$STATE/$imei.json.tmp" && mv "$STATE/$imei.json.tmp" "$STATE/$imei.json"
+    log "[$imei] ready ($model $fw, USB audio $UAC, VoLTE $VOLTE, IMS registered ${ims_reg:-?})"
+    return 0
+}
+
+ports=("$@")
+if [ ${#ports[@]} -eq 0 ]; then
+    for p in /dev/quectel/*/at; do
+        [ -e "$p" ] && ports+=("$p")
+    done
+fi
+if [ ${#ports[@]} -eq 0 ]; then
+    log "no EC25 modules (/dev/quectel/*/at)"
+    exit 0
+fi
+
+worst=0
+for p in "${ports[@]}"; do
+    preflight "$p"
+    rc=$?
+    ((rc > worst)) && worst=$rc
+done
+exit $worst

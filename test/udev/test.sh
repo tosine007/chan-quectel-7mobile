@@ -1,4 +1,5 @@
 #!/bin/bash
+# shellcheck disable=SC2034 # variables read by the checks, which are eval-ed strings
 # 7mobile: tools/7mobile/7mobile-quectel-id against a fake sysfs tree and the simulated EC25 (test/sim/fake_ec25.py).
 # No udev needed. Exit status 0 when every check passed.
 set -u

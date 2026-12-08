@@ -29,10 +29,25 @@ def main():
     ap.add_argument('--pin-off', action='store_true')
     ap.add_argument('--tries', type=int, default=3)
     ap.add_argument('--state', required=True)
+    # the module's own settings (7mobile-ec25-preflight): as from the factory, or already set up
+    ap.add_argument('--configured', action='store_true')
+    ap.add_argument('--model', default='EC25')
+    ap.add_argument('--firmware', default='EC25EUXGAR08A15M1G_01.002.01.002')
+    ap.add_argument('--stubborn', action='store_true', help='forgets every setting at each reset (a module that will not keep them)')
+    ap.add_argument('--no-reply', action='store_true', help='answers nothing at all')
     a = ap.parse_args()
+
+    factory = {'uac': 0, 'autosel': 0, 'ims': 0, 'ctx5': None, 'urcport': 'usbat', 'rxgain': 8192, 'mic': (8192, 8192), 'qpcmv': (0, 0)}
+    nv = dict(factory)
+    if a.configured:
+        nv.update(uac=1, autosel=1, ims=1, ctx5=('IPV4V6', 'ims'), rxgain=16384, mic=(4096, 4096), qpcmv=(1, 2))
+    saved = dict(nv)  # what survives a reset: written by AT&W (the USB and MBN settings are saved by themselves)
 
     sim = {'pin': a.pin, 'puk': a.puk, 'enabled': not a.pin_off, 'tries': a.tries, 'puk_tries': 10, 'unlocked': False, 'resets': 0}
     seen = []
+
+    def sim_ready():
+        return state() == 'READY'
 
     def state():
         if sim['puk_tries'] == 0:
@@ -64,7 +79,7 @@ def main():
 
     def save():
         with open(a.state + '.tmp', 'w') as f:
-            json.dump({**sim, 'state': state(), 'seen': seen}, f)
+            json.dump({**sim, 'state': state(), 'seen': seen, 'nv': nv}, f)
         os.replace(a.state + '.tmp', a.state)
 
     def answer(cmd):
@@ -75,12 +90,66 @@ def main():
             sim['tries'] = max(0, sim['tries'] - 1)
             err()
         m = None
+        if a.no_reply:
+            return
+        # the module's own settings (7mobile-ec25-preflight)
+        if cmd == 'AT+QGMR':
+            return ok(a.firmware)
+        if cmd == 'AT+QCFG="USBCFG"':
+            return ok(f'+QCFG: "USBCFG",0x2C7C,0x0125,1,1,1,1,1,0,{nv["uac"]}')
+        if (m := re.fullmatch(r'AT\+QCFG="USBCFG",0x2C7C,0x0125,1,1,1,1,1,0,([01])', cmd, re.I)):
+            nv['uac'] = saved['uac'] = int(m[1])
+            return ok()
+        if cmd == 'AT+QMBNCFG="AutoSel"':
+            return ok(f'+QMBNCFG: "AutoSel",{nv["autosel"]}')
+        if (m := re.fullmatch(r'AT\+QMBNCFG="AutoSel",([01])', cmd)):
+            nv['autosel'] = saved['autosel'] = int(m[1])
+            return ok()
+        if cmd == 'AT+QCFG="ims"':
+            registered = 1 if nv['ims'] and nv['autosel'] and nv['ctx5'] and sim_ready() else 0
+            return ok(f'+QCFG: "ims",{nv["ims"]},{registered}')
+        if (m := re.fullmatch(r'AT\+QCFG="ims",([012])', cmd)):
+            nv['ims'] = int(m[1])
+            return ok()
+        if cmd == 'AT+CGDCONT?':
+            lines = ['+CGDCONT: 1,"IP","internet","0.0.0.0",0,0,0,0']
+            if nv['ctx5']:
+                lines.append(f'+CGDCONT: 5,"{nv["ctx5"][0]}","{nv["ctx5"][1]}","0.0.0.0",0,0,0,0')
+            return ok(*lines)
+        if (m := re.fullmatch(r'AT\+CGDCONT=5,"([A-Z0-9]+)","([^"]*)"', cmd)):
+            nv['ctx5'] = (m[1], m[2])
+            return ok()
+        if cmd == 'AT+QURCCFG="urcport"':
+            return ok(f'+QURCCFG: "urcport","{nv["urcport"]}"')
+        if (m := re.fullmatch(r'AT\+QURCCFG="urcport","(\w+)"', cmd)):
+            nv['urcport'] = m[1]
+            return ok()
+        if cmd == 'AT+QRXGAIN?':
+            return ok(f'+QRXGAIN: {nv["rxgain"]}')
+        if (m := re.fullmatch(r'AT\+QRXGAIN=(\d+)', cmd)):
+            nv['rxgain'] = int(m[1])
+            return ok()
+        if cmd == 'AT+QMIC?':
+            return ok(f'+QMIC: {nv["mic"][0]},{nv["mic"][1]}')
+        if (m := re.fullmatch(r'AT\+QMIC=(\d+),(\d+)', cmd)):
+            nv['mic'] = (int(m[1]), int(m[2]))
+            return ok()
+        if cmd == 'AT+QPCMV?':
+            return ok(f'+QPCMV: {nv["qpcmv"][0]},{nv["qpcmv"][1]}')
+        if (m := re.fullmatch(r'AT\+QPCMV=(\d)(?:,(\d))?', cmd)):
+            nv['qpcmv'] = (int(m[1]), int(m[2] or 0))
+            return ok()
+        if cmd == 'AT+QCFG="band"':
+            return ok('+QCFG: "band",0x260,0x82000000000001a,0x0')
+        if cmd == 'AT&W':
+            saved.update(nv)
+            return ok()
         if cmd in ('AT', 'ATZ', 'ATE0', 'AT+CMEE=0', 'AT+COPS=0,0', 'AT+CREG=2', 'AT+CSSN=1,1', 'AT+CMGF=0', 'AT+CLCC') or cmd.startswith('AT+CNMI=') or cmd.startswith('AT+CCWA'):
             return ok()
         if cmd == 'AT+CGMI':
             return ok('Quectel')
         if cmd == 'AT+CGMM':
-            return ok('EC25')
+            return ok(a.model)
         if cmd == 'AT+CGMR':
             return ok('EC25EUXGAR08A15M1G')
         if cmd == 'AT+CGSN':
@@ -119,10 +188,6 @@ def main():
             return ok('+CREG: 2,1,"1A2B","00C3D4E5"')
         if cmd == 'AT+CNUM':
             return ok('+CNUM: "","+2349025550211",145')
-        if cmd == 'AT+QPCMV?':
-            return ok('+QPCMV: 0,0')
-        if cmd.startswith('AT+QPCMV='):
-            return ok()
         if cmd == 'AT+CSCA?':
             return ok('+CSCA: "+2348020000000",145')
         if cmd.startswith('AT+CPMS='):
@@ -135,6 +200,8 @@ def main():
             # A reboot: the SIM locks again; the modem says so a moment later.
             sim['unlocked'] = False
             sim['resets'] += 1
+            nv.clear()
+            nv.update(factory if a.stubborn else saved)
             ok()
             later.append((time.time() + 1.0, 'RDY'))
             later.append((time.time() + 1.2, f'+CPIN: {state()}'))

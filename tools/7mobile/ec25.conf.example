@@ -1,0 +1,7 @@
+# 7mobile: /etc/7mobile/ec25.conf, read by 7mobile-ec25-preflight (shell variables). These are the defaults.
+UAC=1            # USB audio on: quectel.conf's uac=on with alsadev=hw:CARD=Q<IMEI[1:]>
+VOLTE=1          # the MBN profile chosen by the module (AutoSel), IMS on, the IMS context: calls on LTE, not 3G
+IMS_APN=ims      # the IMS context's APN (context 5)
+RXGAIN=16384     # AT+QRXGAIN: 2x unity, chan_quectel's capture to parity
+MICGAIN=4096     # AT+QMIC (both gains): 0.5x, no clipping on the way back
+MAX_RESETS=2     # restarts allowed for a module that does not keep its settings, before it is marked failed

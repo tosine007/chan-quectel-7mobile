@@ -130,6 +130,50 @@ known (no name rather than a wrong one, in under 3 s), another module in the sam
 IMEI. `test/sim/e2e.py` also drives the AMI actions with the agent's rights. **Not yet: real modules under udev** (the
 staging gate).
 
+## Each module set up before use (7mobile)
+
+An EC25-EUX needs settings of its own before chan_quectel can use it well (they live in the module, not in this
+driver; [doc/EC25-UAC.md](doc/EC25-UAC.md), "Required runtime EC25 settings"). `tools/7mobile/7mobile-ec25-preflight`
+makes them, for each module, before chan_quectel opens it:
+
+| Setting | Made with | Why |
+| ------- | --------- | --- |
+| USB audio on | `AT+QCFG="USBCFG",...,1` (its other USB functions kept as they are) | `uac=on`: the call's audio over USB |
+| The MBN profile chosen by the module | `AT+QMBNCFG="AutoSel",1` | IMS registers (`+QCFG: "ims",1,1`) |
+| The IMS context | `AT+CGDCONT=5,"IPV4V6","ims"` | calls stay on LTE (VoLTE) instead of falling back to 3G |
+| IMS on | `AT+QCFG="ims",1` | the same |
+| URCs on the AT port | `AT+QURCCFG="urcport","usbat"` | chan_quectel hears `+CPIN`, `+QIND`... on its port |
+| Gains | `AT+QRXGAIN=16384`, `AT+QMIC=4096,4096` | capture at parity, no clipping on the way back |
+| USB voice cycled | `AT+QPCMV=0` then `AT+QPCMV=1,2` (each run, with USB audio) | after a re-plug or restart the module says 1,2 while no audio flows |
+
+It reads them first and changes only what differs. The first four take effect after a restart: they are saved
+(`AT&W`) and the module restarted (`AT+CFUN=1,1`); when it comes back, udev runs the preflight again for it, which then
+finds nothing to change. A module that does not keep them is restarted at most twice, then marked failed. It also
+records the module's firmware (`AT+QGMR`; one that is not an EC25-EUX one is set up with a warning) and its bands
+(`AT+QCFG="band"`), for the staging gate. Other modules are left alone.
+
+**It never touches the SIM** (no PIN command), **and never writes to a port chan_quectel holds** (its `flock`).
+
+**When:** `70-7mobile-quectel.rules` starts `7mobile-ec25-preflight@<IMEI>.service` when a module's AT port appears:
+at boot that is before Asterisk (`Before=asterisk.service`); a module plugged in later is set up then. The 7mobile
+agent adds a module to `quectel.conf` only once `/run/7mobile/ec25/<IMEI>.json` says `"status": "ready"` (with its
+firmware, `eux`, `uac`, `volte`, `ims_registered`, `bands`), so chan_quectel never takes a module before it is set up.
+`7mobile-ec25-preflight --check` says what it would change, without writing anything.
+
+**Settings:** `/etc/7mobile/ec25.conf` (`tools/7mobile/ec25.conf.example`): `UAC`, `VOLTE`, `IMS_APN`, `RXGAIN`,
+`MICGAIN`, `MAX_RESETS`.
+
+**Install:** `7mobile-ec25-preflight` in `/usr/local/sbin`, `7mobile-ec25-preflight@.service` in
+`/etc/systemd/system`, with the udev rules above.
+
+**Tests:** `test/preflight/test.sh` (29 checks) against the simulated EC25, which keeps these settings, saves them on
+`AT&W` and loses the unsaved ones on a restart: a module from the factory checked only (nothing written) then set up
+(saved, restarted once, then ready); one set up already (ready at once); one that does not keep its settings (two
+restarts, then failed); a port chan_quectel holds (nothing sent, even as root); a module not answering; another
+module (left alone); an EC25 that is not an EUX; USB audio off by setting; several modules at once. No SIM command is
+ever sent. The scripts pass shellcheck. **Not yet: a real EC25-EUX** (the restart, IMS registering with an MTN and an
+Airtel SIM, the audio levels): the staging gate.
+
 ----
 
 # Asterisk channel driver for *Quectel* and *SimCOM* modules
