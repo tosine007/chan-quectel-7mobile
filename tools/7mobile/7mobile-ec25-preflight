@@ -11,9 +11,10 @@
 # and the module restarted (AT+CFUN=1,1); when it comes back, udev runs this again for it, which then finds nothing to
 # change. A module that does not keep them is restarted at most MAX_RESETS times, then marked failed.
 #
-# Never touches the SIM (no PIN command is sent), and never writes to a port chan_quectel holds (its flock). When done,
-# writes $STATE/<IMEI>.json ("status": "ready", the firmware, IMS registration...): the 7mobile agent adds a module
-# to quectel.conf only once it is ready.
+# Never touches the SIM (no PIN command is sent; it reads the SIM's ICCID, which needs no PIN), and never writes to a
+# port chan_quectel holds (its flock). When done, writes $STATE/<IMEI>.json ("status": "ready", the SIM's ICCID, the
+# firmware, IMS registration...): the 7mobile agent reports every module it finds there, so a new one can be approved,
+# and adds a module to quectel.conf only once it is ready and approved.
 #
 # Exit status: 0 every module ready (with --check: nothing to change); 1 with --check: something to change;
 # 2 a module restarting; 3 a port busy; 4 a port not answering; 5 not an EC25; 6 a module that would not keep its
@@ -103,7 +104,7 @@ json_str() { local v=${1//\\/\\\\}; printf '"%s"' "${v//\"/\\\"}"; }
 
 # One module. Its status (0..6) is returned.
 preflight() {
-    local port=$1 imei model fw eux usbcfg uac_now autosel ims_now ims_reg ctx5 urc rx mic band
+    local port=$1 imei model fw eux usbcfg uac_now autosel ims_now ims_reg ctx5 urc rx mic band iccid
     local live=() reboot=() c resets=0
 
     exec {FD}<>"$port" 2>/dev/null || { log "$port: cannot be opened"; return 4; }
@@ -162,6 +163,12 @@ preflight() {
     mic=$(answer '+QMIC: ')
     at 'AT+QCFG="band"'
     band=$(answer '+QCFG: "band",')
+    # the SIM's ICCID (readable before its PIN; not a PIN command): the agent reports it, so the app can match the SIM
+    # to its line and a custodian approve the module before chan_quectel ever uses it
+    at AT+QCCID
+    iccid=$(answer '+QCCID: ')
+    iccid=${iccid%%[Ff]*}
+    [[ $iccid =~ ^[0-9]{18,20}$ ]] || iccid=
 
     # what it needs
     if [ -n "$usbcfg" ] && [ "$uac_now" != "$UAC" ]; then
@@ -194,8 +201,8 @@ preflight() {
         resets=$(cat "$STATE/$imei.resets" 2>/dev/null || echo 0)
         if [ "$resets" -ge "$MAX_RESETS" ]; then
             log "[$imei] does not keep its settings after $resets restarts: marked failed (${reboot[*]})"
-            printf '{"imei":%s,"port":%s,"status":"failed","why":"settings not kept after %s restarts","firmware":%s}\n' \
-                "$(json_str "$imei")" "$(json_str "$port")" "$resets" "$(json_str "$fw")" > "$STATE/$imei.json"
+            printf '{"imei":%s,"iccid":%s,"port":%s,"status":"failed","why":"settings not kept after %s restarts","firmware":%s}\n' \
+                "$(json_str "$imei")" "$(json_str "$iccid")" "$(json_str "$port")" "$resets" "$(json_str "$fw")" > "$STATE/$imei.json"
             exec {FD}<&-
             return 6
         fi
@@ -204,7 +211,7 @@ preflight() {
         done
         at 'AT&W'
         echo $((resets + 1)) > "$STATE/$imei.resets"
-        printf '{"imei":%s,"port":%s,"status":"restarting","firmware":%s}\n' "$(json_str "$imei")" "$(json_str "$port")" "$(json_str "$fw")" > "$STATE/$imei.json"
+        printf '{"imei":%s,"iccid":%s,"port":%s,"status":"restarting","firmware":%s}\n' "$(json_str "$imei")" "$(json_str "$iccid")" "$(json_str "$port")" "$(json_str "$fw")" > "$STATE/$imei.json"
         log "[$imei] saved; restarting the module (it comes back on its own, and this runs again for it)"
         at 'AT+CFUN=1,1'
         exec {FD}<&-
@@ -223,8 +230,8 @@ preflight() {
 
     mkdir -p "$STATE"
     rm -f "$STATE/$imei.resets"
-    printf '{"imei":%s,"port":%s,"status":"ready","model":%s,"firmware":%s,"eux":%s,"uac":%s,"volte":%s,"ims_registered":%s,"bands":%s,"at":%s}\n' \
-        "$(json_str "$imei")" "$(json_str "$port")" "$(json_str "$model")" "$(json_str "$fw")" "$eux" "$([ "$UAC" = 1 ] && echo true || echo false)" \
+    printf '{"imei":%s,"iccid":%s,"port":%s,"status":"ready","model":%s,"firmware":%s,"eux":%s,"uac":%s,"volte":%s,"ims_registered":%s,"bands":%s,"at":%s}\n' \
+        "$(json_str "$imei")" "$(json_str "$iccid")" "$(json_str "$port")" "$(json_str "$model")" "$(json_str "$fw")" "$eux" "$([ "$UAC" = 1 ] && echo true || echo false)" \
         "$([ "$VOLTE" = 1 ] && echo true || echo false)" "$([ "$ims_reg" = 1 ] && echo true || echo false)" "$(json_str "$band")" "$(date +%s)" \
         > "$STATE/$imei.json.tmp" && mv "$STATE/$imei.json.tmp" "$STATE/$imei.json"
     log "[$imei] ready ($model $fw, USB audio $UAC, VoLTE $VOLTE, IMS registered ${ims_reg:-?})"

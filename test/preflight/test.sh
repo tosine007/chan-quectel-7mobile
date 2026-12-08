@@ -46,6 +46,8 @@ V=$(mq "m['seen'][-2:] == ['AT&W', 'AT+CFUN=1,1']")
 check '[ "$V" = True ]' 'saved (AT&W), then the module restarted'
 check '[ "$(mq "m[\"resets\"]")" = 1 ] && [ "$(cat "$STATE/$IMEI.resets")" = 1 ]' 'one restart, counted'
 check '[ "$(sq "m[\"status\"]")" = restarting ]' 'its state: restarting'
+V=$(sq "m['iccid']")
+check '[ "$V" = 8923401000000000012 ]' 'with the ICCID already'
 check 'no_sim_commands' 'no SIM command sent'
 
 echo "back from its restart: nothing to change, ready"
@@ -57,6 +59,8 @@ check '[ "$V" = True ]' 'USB audio voice cycled (QPCMV 0, then 1,2)'
 V=$(sq "(m['status'], m['imei'], m['eux'], m['uac'], m['volte'], m['ims_registered']) == ('ready', '$IMEI', True, True, True, False)")
 check '[ "$V" = True ]' 'its state: ready, EC25-EUX, USB audio, VoLTE (IMS not registered: its SIM is locked)'
 check '[ ! -e "$STATE/$IMEI.resets" ]' 'its restart count cleared'
+V=$(sq "m['iccid']")
+check '[ "$V" = 8923401000000000012 ]' "the SIM's ICCID recorded (before its PIN): $V"
 check '[ "$("$PF" --check "$PORT" >/dev/null; echo $?)" = 0 ]' '--check: nothing to change'
 check 'no_sim_commands' 'still no SIM command'
 

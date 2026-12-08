@@ -152,12 +152,15 @@ finds nothing to change. A module that does not keep them is restarted at most t
 records the module's firmware (`AT+QGMR`; one that is not an EC25-EUX one is set up with a warning) and its bands
 (`AT+QCFG="band"`), for the staging gate. Other modules are left alone.
 
-**It never touches the SIM** (no PIN command), **and never writes to a port chan_quectel holds** (its `flock`).
+**It never touches the SIM's PIN** (no PIN command; it reads the SIM's ICCID with `AT+QCCID`, which needs none),
+**and never writes to a port chan_quectel holds** (its `flock`).
 
 **When:** `70-7mobile-quectel.rules` starts `7mobile-ec25-preflight@<IMEI>.service` when a module's AT port appears:
 at boot that is before Asterisk (`Before=asterisk.service`); a module plugged in later is set up then. The 7mobile
-agent adds a module to `quectel.conf` only once `/run/7mobile/ec25/<IMEI>.json` says `"status": "ready"` (with its
-firmware, `eux`, `uac`, `volte`, `ims_registered`, `bands`), so chan_quectel never takes a module before it is set up.
+agent reports every module it finds in `/run/7mobile/ec25/<IMEI>.json` (with the SIM's `iccid`, so the app can match
+it to its line and a custodian approve it), and adds a module to `quectel.conf` only once that file says
+`"status": "ready"` (with its firmware, `eux`, `uac`, `volte`, `ims_registered`, `bands`) and the app has approved it,
+so chan_quectel never takes a module before it is set up.
 `7mobile-ec25-preflight --check` says what it would change, without writing anything.
 
 **Settings:** `/etc/7mobile/ec25.conf` (`tools/7mobile/ec25.conf.example`): `UAC`, `VOLTE`, `IMS_APN`, `RXGAIN`,
@@ -166,7 +169,7 @@ firmware, `eux`, `uac`, `volte`, `ims_registered`, `bands`), so chan_quectel nev
 **Install:** `7mobile-ec25-preflight` in `/usr/local/sbin`, `7mobile-ec25-preflight@.service` in
 `/etc/systemd/system`, with the udev rules above.
 
-**Tests:** `test/preflight/test.sh` (29 checks) against the simulated EC25, which keeps these settings, saves them on
+**Tests:** `test/preflight/test.sh` (31 checks) against the simulated EC25, which keeps these settings, saves them on
 `AT&W` and loses the unsaved ones on a restart: a module from the factory checked only (nothing written) then set up
 (saved, restarted once, then ready); one set up already (ready at once); one that does not keep its settings (two
 restarts, then failed); a port chan_quectel holds (nothing sent, even as root); a module not answering; another
