@@ -1,3 +1,21 @@
+# chan_quectel for 7mobile
+
+The Asterisk channel driver for Quectel modules (EC25-EUX) used in 7mobile's gateways: the hubs at 7mobile's sites and
+the boxes at businesses' premises (7mobile-c2c, `docs/GATEWAYS-AT-SCALE.md`).
+
+**Where it comes from:** elkir0/asterisk-chan-quectel (`main` and its `homenichat-os/uac-ext` fixes: EC25 USB audio,
+calls released cleanly, VoLTE settings; see [doc/EC25-UAC.md](doc/EC25-UAC.md)), which builds on RoEdAl's `ao2` work,
+itself from IchthysMaranatha, t4rd15 and chan_dongle. GPLv2, as all of them. History and authors are kept.
+
+**Branches:**
+- `main`: elkir0's `main`, as it was (2026-09-14);
+- `homenichat-os/uac-ext`: elkir0's October 2026 fixes, as they were;
+- `upstream-elkir0`: a fixed mark of where this fork began;
+- `sim-pin`: 7mobile's work. The three `uac-ext` fixes not on `main` (one already was), these documents, and SIM cards
+  with their PIN on, unlocked with the PIN from the 7mobile agent (as 7mobile's chan_dongle fork does).
+
+----
+
 # Asterisk channel driver for *Quectel* and *SimCOM* modules
 
 See original [README](//github.com/IchthysMaranatha/asterisk-chan-quectel/blob/master/README.md) of this project.

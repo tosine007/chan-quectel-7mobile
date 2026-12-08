@@ -1,4 +1,7 @@
-# Homenichat fork — patches on RoEdAl `ao2`
+# EC25 USB audio (UAC) and VoLTE: the fixes this fork carries
+
+*Kept from elkir0/asterisk-chan-quectel (the Homenichat fork), where these fixes were made and validated in production on a Raspberry Pi CM4 with an EC25-EUX (firmware A19) in 2026. Their private deployment notes and addresses are left out; the technical content is as they wrote it. 7mobile's own additions (SIM PINs through the 7mobile agent) are described in README.md.*
+
 
 This branch carries Homenichat-specific patches on top of upstream
 `RoEdAl/asterisk-chan-quectel@ao2` to make `chan_quectel` UAC audio work
@@ -149,16 +152,13 @@ to ride on LTE instead of falling back to 3G:
 | `AT+CGDCONT=5,"IPV4V6","ims"` | (context 5) | Defines the IMS APN PDP context.  Required for VoLTE call routing; without it, calls fall back to CSFB (3G WCDMA, Mode 4 in `quectel show devices`) instead of staying on LTE (Mode 8). |
 | `AT+QCFG="ims"` | **1** (first param) | Force IMS on.  Combined with `AutoSel=1` + the IMS APN PDP context, this yields `+QCFG: "ims",1,1` after a modem reset and a real VoLTE call (LTE simultaneous voice+data). |
 
-All these are applied automatically by
-`homenichat-serv/scripts/bliiot/ec25-volte-preflight.sh` (commit
-`208a63f`) via the `homenichat-ec25-volte-preflight.service` systemd
-unit at boot.  A one-shot `AT&W` + `AT+CFUN=1,1` is required after a
+In the Homenichat deployment a preflight service applied these at boot (that script is not in this repository; 7mobile's own, `7mobile-ec25-preflight`, does the same).  A one-shot `AT&W` + `AT+CFUN=1,1` is required after a
 fresh deployment to persist the values and let MBN AutoSel pick the
 profile.
 
 ## Live validation
 
-Tested on `homenibox@192.168.1.72` (Raspberry Pi CM4 + EC25-EUX
+Tested on their unit (Raspberry Pi CM4 + EC25-EUX
 firmware A19, Ubuntu 22.04.5 LTS, kernel 5.15.0-1061-raspi):
 
 | Test | Before | After |
@@ -185,7 +185,6 @@ make -j$(nproc)
 cp src/chan_quectel.so /usr/lib/$(uname -m)-linux-gnu/asterisk/modules/
 ```
 
-Used by `install-cm4.sh` in `homenichat-serv` which pins this branch.
 
 ## Compatibility
 
@@ -203,6 +202,5 @@ patches are in code paths reached when UAC is disabled.
 
 ## See also
 
-- Investigation log: see `homenichat-serv/RAPPORT-NUIT-2026-05-24.md`
-- Operator notes: `homenichat-serv/scripts/install-cm4.sh` (pinned
-  branch + comments explaining what to pull at install time)
+- The original: https://github.com/elkir0/asterisk-chan-quectel (branches `main` and `homenichat-os/uac-ext`)
+- Its base: https://github.com/RoEdAl/asterisk-chan-quectel
