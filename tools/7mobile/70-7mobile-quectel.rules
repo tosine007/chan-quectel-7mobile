@@ -3,7 +3,7 @@
 #   /dev/quectel/<IMEI>/at     the module's AT port (USB interface 2): quectel.conf's data=
 #   ALSA card Q<IMEI[1:]>      its USB audio (UAC), when enabled: quectel.conf's alsadev=hw:CARD=Q<IMEI[1:]>
 #
-# The IMEI is read once per plug-in (AT+CGSN on the AT port only) and kept in /run/7mobile/quectel, so later events
+# The IMEI is read once per plug-in (AT+CGSN on the AT port only) and kept in /run/7mobile-quectel, so later events
 # (udevadm trigger) never open a port chan_quectel holds. Install: this file in /etc/udev/rules.d, 7mobile-quectel-id
 # in /usr/lib/udev, 7mobile-ec25-preflight in /usr/local/sbin and 7mobile-ec25-preflight@.service in
 # /etc/systemd/system (README, "Modems named by their IMEI" and "Each module set up before use").

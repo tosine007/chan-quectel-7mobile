@@ -10,10 +10,10 @@
 # put in another's socket never inherits its IMEI. Only an IMEI of 15 digits with a good check digit is used. Never
 # waits more than a few seconds: udev runs it inline.
 #
-# For tests: SYSFS (default /sys) and CACHE (default /run/7mobile/quectel).
+# For tests: SYSFS (default /sys) and CACHE (default /run/7mobile-quectel).
 
 SYSFS=${SYSFS:-/sys}
-CACHE=${CACHE:-/run/7mobile/quectel}
+CACHE=${CACHE:-/run/7mobile-quectel}
 AT_TIMEOUT=${AT_TIMEOUT:-3}
 
 log() { logger -t 7mobile-quectel-id -- "$*" 2>/dev/null || echo "7mobile-quectel-id: $*" >&2; }

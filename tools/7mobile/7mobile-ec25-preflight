@@ -27,7 +27,7 @@
 #   RXGAIN=16384     AT+QRXGAIN (2x unity: chan_quectel's capture to parity)
 #   MICGAIN=4096     AT+QMIC (both gains, 0.5x: no clipping on the way back)
 #   MAX_RESETS=2
-# For tests: SETTINGS, STATE (default /run/7mobile/ec25), AT_TIMEOUT (default 5 s).
+# For tests: SETTINGS, STATE (default /run/7mobile-ec25), AT_TIMEOUT (default 5 s).
 
 SETTINGS=${SETTINGS:-/etc/7mobile/ec25.conf}
 UAC=1
@@ -38,7 +38,7 @@ MICGAIN=4096
 MAX_RESETS=2
 # shellcheck source=/dev/null
 [ -r "$SETTINGS" ] && . "$SETTINGS"
-STATE=${STATE:-/run/7mobile/ec25}
+STATE=${STATE:-/run/7mobile-ec25}
 AT_TIMEOUT=${AT_TIMEOUT:-5}
 
 CHECK=0

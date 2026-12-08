@@ -3,7 +3,7 @@
 ;   data=/dev/quectel/<IMEI>/at           its AT port, whichever USB socket it is in
 ;   alsadev=hw:CARD=Q<IMEI without its first digit>   its USB audio
 ;   group=1 a business line's module, group=2 a pool module (7mobile-c2c, docs/GATEWAYS-AT-SCALE.md section 4)
-;   only once 7mobile-ec25-preflight has set it up: /run/7mobile/ec25/<IMEI>.json says "status": "ready"
+;   only once 7mobile-ec25-preflight has set it up: /run/7mobile-ec25/<IMEI>.json says "status": "ready"
 ; rxgain and txgain are not set here: the preflight sets the module's gains (both of QMIC's, which txgain does not)
 
 [general]

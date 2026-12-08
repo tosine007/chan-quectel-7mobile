@@ -113,7 +113,8 @@ or hub with several modules, each is named by its IMEI instead, whichever USB so
   once the module's USB audio is enabled).
 
 The IMEI is read once per plug-in, with `AT+CGSN` on the AT port only, and only an IMEI with a good check digit is
-used. It is kept in `/run/7mobile/quectel`, keyed by the USB socket and the device number (new at each plug-in, so a
+used. It is kept in `/run/7mobile-quectel` (a directory of its own: `/run/7mobile` is the agent's, removed by systemd
+whenever the agent stops), keyed by the USB socket and the device number (new at each plug-in, so a
 module put in another's socket never inherits its IMEI), and forgotten when the module is unplugged. A later event
 (`udevadm trigger`) uses what was kept and never opens a port: chan_quectel locks its port (`flock`, which holds for
 root, as udev runs, where `TIOCEXCL` does not), and the helper never writes to a locked port. The IMSI is not used: a
@@ -157,7 +158,7 @@ records the module's firmware (`AT+QGMR`; one that is not an EC25-EUX one is set
 
 **When:** `70-7mobile-quectel.rules` starts `7mobile-ec25-preflight@<IMEI>.service` when a module's AT port appears:
 at boot that is before Asterisk (`Before=asterisk.service`); a module plugged in later is set up then. The 7mobile
-agent reports every module it finds in `/run/7mobile/ec25/<IMEI>.json` (with the SIM's `iccid`, so the app can match
+agent reports every module it finds in `/run/7mobile-ec25/<IMEI>.json` (with the SIM's `iccid`, so the app can match
 it to its line and a custodian approve it), and adds a module to `quectel.conf` only once that file says
 `"status": "ready"` (with its firmware, `eux`, `uac`, `volte`, `ims_registered`, `bands`) and the app has approved it,
 so chan_quectel never takes a module before it is set up.
