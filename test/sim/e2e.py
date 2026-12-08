@@ -24,7 +24,7 @@ MODULE = os.environ.get('CHAN_QUECTEL_SO', '')
 DATADIR = os.environ.get('ASTERISK_DATADIR') or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(ASTERISK))), 'var', 'lib', 'asterisk')
 ICCID = '8923401000000000012'
 IMSI = '621300000000011'
-IMEI = '861234567890001'
+IMEI = '861234567890002'
 PIN = '48213907'
 NEW_PIN = '55551234'
 WRONG_PIN = '11112222'
@@ -51,6 +51,97 @@ def wait_for(fn, timeout=30.0, step=0.25):
             return v
         time.sleep(step)
     return fn()
+
+
+class AMI:
+    """A small AMI client. listen(): a second connection that keeps every event it is sent (Events: on)."""
+
+    def __init__(self, port, user, secret):
+        self.port, self.user, self.secret = port, user, secret
+        self.seq = 0
+        self.events_text = ''
+        self.stop = False
+
+    def _connect(self, events):
+        s = socket.create_connection(('127.0.0.1', self.port), timeout=10)
+        f = s.makefile('rb')
+        f.readline()  # banner
+        self._send(s, 'Login', {'Username': self.user, 'Secret': self.secret, 'Events': 'on' if events else 'off'})
+        msg = self._read(f)
+        while msg.get('Response') is None:
+            msg = self._read(f)
+        if msg.get('Response') != 'Success':
+            raise RuntimeError(f'AMI login: {msg}')
+        return s, f
+
+    def _send(self, s, action, fields=None):
+        self.seq += 1
+        lines = [f'Action: {action}', f'ActionID: t{self.seq}'] + [f'{k}: {v}' for k, v in (fields or {}).items()]
+        s.sendall(('\r\n'.join(lines) + '\r\n\r\n').encode())
+        return f't{self.seq}'
+
+    @staticmethod
+    def _read(f):
+        msg = {}
+        while True:
+            line = f.readline()
+            if not line:
+                return msg
+            line = line.decode(errors='replace').rstrip('\r\n')
+            if not line:
+                if msg:
+                    return msg
+                continue
+            if ':' in line:
+                k, v = line.split(':', 1)
+                msg[k.strip()] = v.strip()
+
+    def action(self, action, fields=None):
+        """The action's response and, for a list, its events: (response, [events])."""
+        s, f = self._connect(False)
+        try:
+            aid = self._send(s, action, fields)
+            response, events = None, []
+            while True:
+                m = self._read(f)
+                if not m:
+                    return response, events
+                if m.get('ActionID') != aid:
+                    continue
+                if 'Response' in m and response is None:
+                    response = m
+                    if m.get('EventList') != 'start':
+                        return response, events
+                elif 'Event' in m:
+                    if m.get('EventList') == 'Complete':
+                        return response, events + [m]
+                    events.append(m)
+        finally:
+            s.close()
+
+    def listen(self):
+        def run():
+            while not self.stop:
+                try:
+                    s, f = self._connect(True)
+                    break
+                except (OSError, RuntimeError):
+                    time.sleep(0.2)
+            else:
+                return
+            s.settimeout(0.5)
+            while not self.stop:
+                try:
+                    data = s.recv(65536)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                if not data:
+                    break
+                self.events_text += data.decode(errors='replace')
+            s.close()
+        threading.Thread(target=run, daemon=True).start()
 
 
 class Agent:
@@ -140,6 +231,31 @@ astlogdir => {self.dir}/log
 debug = 10
 verbose = 5
 """)
+        # AMI: the agent's user with the rights a box gives it (box/rootfs/etc/asterisk/manager.conf in 7mobile-c2c), and
+        # a listener that hears every event
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            self.ami_port = probe.getsockname()[1]
+        with open(os.path.join(etc, 'manager.conf'), 'w') as f:
+            f.write(f"""[general]
+enabled = yes
+port = {self.ami_port}
+bindaddr = 127.0.0.1
+
+[sevenmobile]
+secret = agent-test
+deny = 0.0.0.0/0.0.0.0
+permit = 127.0.0.1/255.255.255.255
+read = reporting
+write = reporting,config
+
+[listener]
+secret = listener-test
+deny = 0.0.0.0/0.0.0.0
+permit = 127.0.0.1/255.255.255.255
+read = all
+write = reporting
+""")
         with open(os.path.join(etc, 'modules.conf'), 'w') as f:
             f.write('[modules]\nautoload = no\nload = chan_quectel.so\n')
         with open(os.path.join(etc, 'logger.conf'), 'w') as f:
@@ -161,6 +277,23 @@ audio={ports['audio']}
 data={ports['data']}
 """)
         self.ast = subprocess.Popen([ASTERISK, '-C', self.conf, '-f', '-n'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.ami = AMI(self.ami_port, 'sevenmobile', 'agent-test')
+        self.listener = AMI(self.ami_port, 'listener', 'listener-test')
+        self.listener.listen()
+
+    def devices(self):
+        """QuectelShowDevices, as the agent asks it: {device: entry}, and the list's end."""
+        for _ in range(40):
+            try:
+                resp, events = self.ami.action('QuectelShowDevices')
+                break
+            except (OSError, RuntimeError):
+                time.sleep(0.25)
+        else:
+            return {}, {}
+        entries = {e['Device']: e for e in events if e.get('Event') == 'QuectelDeviceEntry'}
+        done = next((e for e in events if e.get('Event') == 'QuectelShowDevicesComplete'), {})
+        return entries, done
 
     def cli(self, cmd):
         r = subprocess.run([ASTERISK, '-C', self.conf, '-rx', cmd], capture_output=True, text=True, timeout=15)
@@ -190,6 +323,7 @@ data={ports['data']}
             return ''
 
     def close(self):
+        self.listener.stop = True
         try:
             self.cli('core stop now')
         except Exception:
@@ -245,6 +379,26 @@ def scenario_unlock():
         settings = rig.cli('quectel show device settings quectel0')
         check('Require SIM lock        : Yes' in settings, 'the settings show the SIM lock')
         no_pin_in_log(rig, [PIN])
+
+        # AMI, as the agent uses it (its box rights: read reporting, write reporting,config)
+        entries, done = rig.devices()
+        e = entries.get('quectel0', {})
+        check(e.get('IMEIState') == IMEI and e.get('ICCIDState') == ICCID and e.get('IMSIState') == IMSI, 'QuectelShowDevices: IMEI, ICCID and IMSI')
+        check(e.get('SIMState') == 'READY' and e.get('RequireSimLock') == 'Yes' and e.get('State') not in ('Stopped', None), f'QuectelShowDevices: SIM READY, state {e.get("State")}')
+        check(done.get('ListItems') == '1', 'QuectelShowDevicesComplete: one device')
+        ev = rig.listener.events_text
+        check('Event: QuectelSimLocked' in ev and 'Event: QuectelSimUnlocked' in ev and f'ICCID: {ICCID}' in ev, 'AMI events QuectelSimLocked, QuectelSimUnlocked, with the ICCID')
+        check(PIN not in ev, 'no PIN in any AMI event')
+        resp, _ = rig.listener.action('QuectelReset', {'Device': 'quectel0'})
+        check(resp and resp.get('Response') == 'Error' and 'ermission' in resp.get('Message', ''), 'QuectelReset refused to a user without the config right')
+        resp, _ = rig.ami.action('QuectelReset', {'Device': 'nosuch'})
+        check(resp and resp.get('Response') == 'Error', 'QuectelReset of an unknown device: an error')
+        resp, _ = rig.ami.action('QuectelReset', {'Device': 'quectel0'})
+        check(resp and resp.get('Response') == 'Success', 'QuectelReset: accepted with the agent\'s rights')
+        m = wait_for(lambda: (lambda m: m if m.get('resets') else None)(rig.modem_state()), 20) or rig.modem_state()
+        check(m.get('resets') == 1, 'the modem reset (AT+CFUN=1,1)')
+        res = wait_for(lambda: (lambda r: r if len(r) >= 2 else None)(rig.agent.results()), 40) or rig.agent.results()
+        check(len(rig.agent.pins()) >= 2 and len(res) >= 2 and res[-1].get('result') == 'unlocked', 'its SIM locked again, asked for afresh, and unlocked')
     finally:
         rig.close()
 
@@ -315,6 +469,20 @@ def scenario_pin_off():
         check(st.get('SIM') == 'PIN OFF', f'its SIM shown as PIN OFF ({st.get("SIM")})')
         check(st.get('ICCID') == ICCID, 'its ICCID kept')
         check(not rig.agent.pins(), 'no PIN asked for')
+        entries, _ = rig.devices()
+        e = entries.get('quectel0', {})
+        check(e.get('State') == 'Stopped' and e.get('SIMState') == 'PIN OFF', 'QuectelShowDevices: Stopped, PIN OFF')
+        check(e.get('IMEIState') == IMEI and e.get('ICCIDState') == ICCID, 'QuectelShowDevices: a stopped device still names its modem and SIM')
+        check('Event: QuectelSimRefused' in rig.listener.events_text, 'AMI event QuectelSimRefused')
+        resp, _ = rig.ami.action('QuectelReset', {'Device': 'quectel0'})
+        check(resp and resp.get('Response') == 'Error', 'QuectelReset of a stopped device: an error (its port is closed)')
+        asked = rig.modem_state().get('seen', []).count('AT+CPIN?')
+        resp, _ = rig.ami.action('QuectelStart', {'Device': 'quectel0'})
+        check(resp and resp.get('Response') == 'Success', 'QuectelStart: accepted')
+        again = wait_for(lambda: rig.modem_state().get('seen', []).count('AT+CPIN?') > asked, 20)
+        check(again, 'started: the SIM read afresh')
+        st = wait_for(lambda: (lambda s: s if s.get('State') == 'Stopped' and s.get('SIM') == 'PIN OFF' else None)(rig.state()), 20) or rig.state()
+        check(st.get('State') == 'Stopped' and st.get('SIM') == 'PIN OFF', 'and stopped again: its PIN is still off')
     finally:
         rig.close()
 
@@ -376,6 +544,12 @@ def scenario_no_lock():
         check('AT+CRSM=176,12258,0,0,10' not in seen, 'no ICCID read before the PIN')
         check('AT+QTONEDET=1' in seen or 'AT+QTONEDET=0' in seen, 'the module\'s own initialization ran')
         check('Require SIM lock        : No' in rig.cli('quectel show device settings quectel0'), 'the settings show no SIM lock')
+        opened = rig.modem_state().get('seen', []).count('ATE0')
+        resp, _ = rig.ami.action('QuectelRestart', {'Device': 'quectel0', 'When': 'now'})
+        check(resp and resp.get('Response') == 'Success', 'QuectelRestart: accepted')
+        check(wait_for(lambda: rig.modem_state().get('seen', []).count('ATE0') > opened, 20), 'the device closed and opened again')
+        resp, _ = rig.ami.action('QuectelStop', {'Device': 'quectel0', 'When': 'whenever'})
+        check(resp and resp.get('Response') == 'Error', 'QuectelStop with a bad When: an error')
     finally:
         rig.close()
 

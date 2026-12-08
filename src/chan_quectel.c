@@ -61,6 +61,7 @@
 #include "eventfd.h"
 #include "helpers.h"
 #include "sim_lock.h" /* 7mobile: the SIM's PIN */
+#include "manager.h"  /* 7mobile: AMI actions */
 #include "monitor_thread.h"
 #include "msg_tech.h"
 #include "mutils.h" /* ARRAY_LEN() */
@@ -1657,6 +1658,7 @@ static int public_state_init(struct public_state* state)
     msg_tech_register();
 #endif
     cli_register();
+    manager_register(); /* 7mobile: the AMI actions the 7mobile agent uses */
 
     return AST_MODULE_LOAD_SUCCESS;
 }
@@ -1672,6 +1674,7 @@ static void public_state_fini(struct public_state* const state)
 
     /* Unregister the CLI */
     cli_unregister();
+    manager_unregister();
 
 #ifdef WITH_MSG_TECH
     msg_tech_unregister();

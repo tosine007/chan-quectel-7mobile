@@ -1,0 +1,20 @@
+# 7mobile: Quectel EC25 modules (USB 2c7c:0125) named by their IMEI, whichever USB socket they are in.
+#
+#   /dev/quectel/<IMEI>/at     the module's AT port (USB interface 2): quectel.conf's data=
+#   ALSA card Q<IMEI[1:]>      its USB audio (UAC), when enabled: quectel.conf's alsadev=hw:CARD=Q<IMEI[1:]>
+#
+# The IMEI is read once per plug-in (AT+CGSN on the AT port only) and kept in /run/7mobile/quectel, so later events
+# (udevadm trigger) never open a port chan_quectel holds. Install: this file in /etc/udev/rules.d, 7mobile-quectel-id
+# in /usr/lib/udev (README, "Modems named by their IMEI").
+
+ACTION=="remove", SUBSYSTEM=="tty", KERNEL=="ttyUSB*", RUN+="/usr/lib/udev/7mobile-quectel-id forget $env{DEVPATH}", GOTO="sevenmobile_quectel_end"
+ACTION=="remove", GOTO="sevenmobile_quectel_end"
+
+SUBSYSTEM=="tty", KERNEL=="ttyUSB*", ATTRS{idVendor}=="2c7c", ATTRS{idProduct}=="0125", ATTRS{bInterfaceNumber}=="02", \
+  IMPORT{program}="/usr/lib/udev/7mobile-quectel-id tty $devnode $env{DEVPATH}"
+SUBSYSTEM=="tty", ENV{QUECTEL_IMEI}=="?*", SYMLINK+="quectel/$env{QUECTEL_IMEI}/at", GROUP="dialout", MODE="0660"
+
+SUBSYSTEM=="sound", KERNEL=="card*", ACTION=="add", ATTRS{idVendor}=="2c7c", ATTRS{idProduct}=="0125", \
+  RUN+="/usr/lib/udev/7mobile-quectel-id card $env{DEVPATH}"
+
+LABEL="sevenmobile_quectel_end"

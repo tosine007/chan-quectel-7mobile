@@ -76,16 +76,59 @@ the last attempt left).
 * `ctest -L SIM` in the build directory: the parsers (42 checks) and the agent's socket client against a fake agent
   (40: answers, refusals, a socket served by another user, a silent agent, garbage).
 * `test/sim/e2e.py`: a real Asterisk with this module, a simulated EC25-EUX on pseudo-terminals
-  (`test/sim/fake_ec25.py`) and a fake agent, in 11 scenarios (65 checks): a locked SIM unlocked; a PIN changed; a
+  (`test/sim/fake_ec25.py`) and a fake agent, in 11 scenarios (85 checks): a locked SIM unlocked; a PIN changed; a
   wrong PIN (one attempt, then stopped); a pending PIN then the recorded one; only the last attempt left; PIN off; PUK;
   the agent refusing then giving; the agent away at power-up; a reset asked by the app; no SIM lock settings (upstream's
-  start-up). In each, the full log at debug 10 is searched for the PINs, and Asterisk must stop cleanly.
+  start-up). In each, the full log at debug 10 is searched for the PINs, and Asterisk must stop cleanly. It also drives
+  the AMI actions (below) with the agent's rights, and listens to every AMI event for the PINs.
 
       ASTERISK=/usr/sbin/asterisk ASTERISK_DATADIR=/var/lib/asterisk CHAN_QUECTEL_SO=build/src/chan_quectel.so test/sim/e2e.py
 
 * Built with no new warnings against Asterisk 20.22.0, 21.12.3 and 22.12.0.
 * **Not yet: a real EC25-EUX** with a locked MTN and a locked Airtel SIM (the ICCID read before the PIN, the attempts
   left, an unlock, a PIN change, a reset locking the SIM again). 7mobile-c2c's `docs/STAGING-GATES.md` lists it.
+
+## AMI actions (7mobile)
+
+Upstream had none; the 7mobile agent needs them (`src/manager.c`). Field names are those of chan_dongle's
+`DongleShowDevices`, so the agent reads both alike.
+
+| Action | Right | What it does |
+| ------ | ----- | ------------ |
+| `QuectelShowDevices` (`Device` optional) | `reporting` | One `QuectelDeviceEntry` per device (`Device`, `State`, `Group`, `DataSetting`, `AudioSetting`, `RequireSimLock`, `IMEIState`, `IMSIState`, `ICCIDState`, `SIMState`, `RSSI`, `ProviderName`, `AccessTechnology`, `Band`, `CurrentDeviceState`, `DesiredDeviceState`, ...), then `QuectelShowDevicesComplete` with `ListItems` |
+| `QuectelReset` (`Device`) | `config` | `AT+CFUN=1,1`: the module restarts and its SIM asks for its PIN again. An error for a stopped device (its port is closed) |
+| `QuectelRestart`, `QuectelStop` (`Device`, `When`: `now` (default), `gracefully`, `when convenient`) | `config` | The device closed and opened again, or stopped |
+| `QuectelStart` (`Device`) | `config` | Starts a device, e.g. one stopped for its SIM once a person has seen to it |
+
+A box gives the agent's AMI user `read = reporting` and `write = reporting,config`, which is all these need.
+
+## Modems named by their IMEI (7mobile)
+
+`ttyUSB2` today may be another module's port tomorrow, and every EC25's USB sound card is called `Android`. On a box
+or hub with several modules, each is named by its IMEI instead, whichever USB socket it is in
+(`tools/7mobile/70-7mobile-quectel.rules` and `tools/7mobile/7mobile-quectel-id`):
+
+* `/dev/quectel/<IMEI>/at`: the module's AT port (USB `2c7c:0125`, interface 2): `data=`;
+* the ALSA card `Q<IMEI without its first digit>` (15 characters, ALSA's limit): `alsadev=hw:CARD=Q...` (with `uac=on`,
+  once the module's USB audio is enabled).
+
+The IMEI is read once per plug-in, with `AT+CGSN` on the AT port only, and only an IMEI with a good check digit is
+used. It is kept in `/run/7mobile/quectel`, keyed by the USB socket and the device number (new at each plug-in, so a
+module put in another's socket never inherits its IMEI), and forgotten when the module is unplugged. A later event
+(`udevadm trigger`) uses what was kept and never opens a port: chan_quectel locks its port (`flock`, which holds for
+root, as udev runs, where `TIOCEXCL` does not), and the helper never writes to a locked port. The IMSI is not used: a
+locked SIM gives none before its PIN.
+
+Install: `70-7mobile-quectel.rules` in `/etc/udev/rules.d`, `7mobile-quectel-id` in `/usr/lib/udev`, then
+`udevadm control --reload && udevadm trigger`. ModemManager must not run (it would take the ports). An example
+`quectel.conf`, as the agent writes it: `tools/7mobile/quectel.conf.example`. The rules pass `udevadm verify`
+(systemd 255).
+
+**Tests:** `test/udev/test.sh` (16 checks), the helper against a fake sysfs tree and the simulated EC25: the sound
+card first then the AT port, a later event while chan_quectel holds the port (nothing sent, even as root), held and not
+known (no name rather than a wrong one, in under 3 s), another module in the same socket, an answer that is not an
+IMEI. `test/sim/e2e.py` also drives the AMI actions with the agent's rights. **Not yet: real modules under udev** (the
+staging gate).
 
 ----
 

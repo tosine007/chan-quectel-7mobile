@@ -1,0 +1,33 @@
+; 7mobile: chan_quectel on a box or hub, its EC25-EUX modules named by their IMEI (70-7mobile-quectel.rules).
+; Written by the 7mobile agent from the app's settings, never by hand. Each module:
+;   data=/dev/quectel/<IMEI>/at           its AT port, whichever USB socket it is in
+;   alsadev=hw:CARD=Q<IMEI without its first digit>   its USB audio
+;   group=1 a business line's module, group=2 a pool module (7mobile-c2c, docs/GATEWAYS-AT-SCALE.md section 4)
+
+[general]
+interval=15
+smsdb=:memory:
+
+[defaults]
+context=from-gsm
+initstate=start
+resetmodem=yes
+autodeletesms=yes
+callwaiting=no
+msg_storage=me
+require_sim_lock=yes
+pin_agent_socket=/run/7mobile/sim-security.sock
+pin_agent_user=sevenmobile
+
+; the device's name is its IMEI too: the agent's report and Dial(Quectel/i:<IMEI>/...) both use it
+[m861234567890002]
+data=/dev/quectel/861234567890002/at
+uac=on
+alsadev=hw:CARD=Q61234567890002
+group=1
+
+[m861234567890010]
+data=/dev/quectel/861234567890010/at
+uac=on
+alsadev=hw:CARD=Q61234567890010
+group=2

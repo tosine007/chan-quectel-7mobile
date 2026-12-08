@@ -30,6 +30,7 @@ SET(SOURCES
     sim_agent.c
     sim_lock.c
     sim_parse.c
+    manager.c
 )
 
 SET(HEADERS
@@ -63,4 +64,5 @@ SET(HEADERS
     sim_agent.h
     sim_lock.h
     sim_parse.h
+    manager.h
 )
